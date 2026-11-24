@@ -98,23 +98,33 @@ frame_alloc (struct page *p)
     return f;
 }
 
-/* Takes page P out of frame F and frees F. The caller holds P's lock and
-   has cleared P's mapping and dropped its own pin */
+/* Takes page P out of frame F and frees F if no page is left in it. The
+   caller holds P's lock and has cleared P's mapping and dropped its own
+   pin */
 void
 frame_release (struct frame *f, struct page *p)
 {
+    bool unused;
+
     lock_acquire (&frame_lock);
     list_remove (&p->frame_elem);
     p->frame = NULL;
-    list_remove (&f->elem);
-    if (f->share_file != NULL)
+    unused = list_empty (&f->pages);
+    if (unused)
     {
-        hash_delete (&share_table, &f->share_elem);
+        list_remove (&f->elem);
+        if (f->share_file != NULL)
+        {
+            hash_delete (&share_table, &f->share_elem);
+        }
     }
     lock_release (&frame_lock);
 
-    palloc_free_page (f->kpage);
-    free (f);
+    if (unused)
+    {
+        palloc_free_page (f->kpage);
+        free (f);
+    }
 }
 
 struct frame *
