@@ -52,6 +52,10 @@ frame_alloc (struct page *p)
     list_elem_init (&f->elem);
     hash_elem_init (&f->share_elem);
     p->frame = f;
+
+    lock_acquire (&frame_lock);
+    list_push_back (&frame_list, &f->elem);
+    lock_release (&frame_lock);
     return f;
 }
 
