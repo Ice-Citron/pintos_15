@@ -107,6 +107,10 @@ frame_release (struct frame *f, struct page *p)
     list_remove (&p->frame_elem);
     p->frame = NULL;
     list_remove (&f->elem);
+    if (f->share_file != NULL)
+    {
+        hash_delete (&share_table, &f->share_elem);
+    }
     lock_release (&frame_lock);
 
     palloc_free_page (f->kpage);
