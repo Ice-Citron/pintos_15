@@ -1,4 +1,7 @@
 #include "vm/frame.h"
+#include "vm/page.h"
+#include "threads/malloc.h"
+#include "threads/palloc.h"
 #include "threads/synch.h"
 #include <debug.h>
 
@@ -19,10 +22,37 @@ frame_init (void)
     lock_init (&frame_lock);
 }
 
+
+/* Returns a frame for page P, pinned and with P as its only owner or null if
+   the user pool is empty or memory runs out. The caller holds P's lock, and
+   unpins the frame once P is mapped */
 struct frame *
-frame_alloc (struct page *p UNUSED)
+frame_alloc (struct page *p)
 {
-  return NULL;
+    void *kpage = palloc_get_page (PAL_USER);
+    struct frame *f;
+
+    if (kpage == NULL)
+    {
+        return NULL;
+    }
+
+    f = malloc (sizeof *f);
+    if (f == NULL)
+    {
+        palloc_free_page (kpage);
+        return NULL;
+    }
+    f->kpage = kpage;
+    list_init (&f->pages);
+    list_push_back (&f->pages, &p->frame_elem);
+    f->pin_cnt = 1;
+    f->evicting = false;
+    f->share_file = NULL;
+    list_elem_init (&f->elem);
+    hash_elem_init (&f->share_elem);
+    p->frame = f;
+    return f;
 }
 
 void
