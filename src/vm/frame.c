@@ -20,7 +20,6 @@ static struct hash share_table;
 static unsigned share_hash (const struct hash_elem *e, void *aux);
 static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
                         void *aux);
-/* Stubs so the VM build links.  Replaced by the real frame table. */
 
 /* Sets up the frame table.  Called once at boot, once malloc works. */
 void
@@ -127,11 +126,30 @@ frame_release (struct frame *f, struct page *p)
     }
 }
 
+/* Returns the frame already holding the read only page of FILE at offset OFS,
+   pinned and with P added to its pages or null if there is none. The caller
+   holds P's lock and unpins the frame once P is mapped */
 struct frame *
-frame_share_find (struct file *file UNUSED, off_t ofs UNUSED,
-                  struct page *p UNUSED)
+frame_share_find (struct file *file, off_t ofs, struct page *p)
 {
-  return NULL;
+    struct frame probe;
+    struct frame *f = NULL;
+    struct hash_elem *e;
+
+    probe.share_file = file;
+    probe.share_ofs = ofs;
+
+    lock_acquire (&frame_lock);
+    e = hash_find (&share_table, &probe.share_elem);
+    if (e != NULL)
+    {
+        f = hash_entry (e, struct frame, share_elem);
+        list_push_back (&f->pages, &p->frame_elem);
+        f->pin_cnt++;
+        p->frame = f;
+    }
+    lock_release (&frame_lock);
+    return f;
 }
 
 /* Records that F holds the read only page of FILE at offset OFS so that other
