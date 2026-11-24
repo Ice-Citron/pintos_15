@@ -124,10 +124,20 @@ frame_share_find (struct file *file UNUSED, off_t ofs UNUSED,
   return NULL;
 }
 
+/* Records that F holds the read only page of FILE at offset OFS so that other
+   processes can share it. F stays unshared if another frame was recorded for
+   that page first. The caller holds the lock of F's page */
 void
-frame_share_register (struct frame *f UNUSED, struct file *file UNUSED,
-                      off_t ofs UNUSED)
+frame_share_register (struct frame *f, struct file *file, off_t ofs)
 {
+    lock_acquire (&frame_lock);
+    f->share_file = file;
+    f->share_ofs = ofs;
+    if (hash_insert (&share_table, &f->share_elem) != NULL)
+    {
+        f->share_file = NULL;
+    }
+    lock_release (&frame_lock);
 }
 
 /* Keeps F from being evicted until it is unpinned */
