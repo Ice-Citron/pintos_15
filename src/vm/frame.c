@@ -1,11 +1,16 @@
 #include "vm/frame.h"
 #include <debug.h>
 
+/* Frames in use, in clock order */
+static struct list frame_list;
+
 /* Stubs so the VM build links.  Replaced by the real frame table. */
 
+/* Sets up the frame table.  Called once at boot. */
 void
 frame_init (void)
 {
+    list_init (&frame_list);
 }
 
 struct frame *
