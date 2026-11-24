@@ -1,25 +1,64 @@
 #include "vm/frame.h"
 #include "vm/page.h"
+#include "filesys/file.h"
 #include "threads/malloc.h"
 #include "threads/palloc.h"
 #include "threads/synch.h"
+#include "threads/vaddr.h"
 #include <debug.h>
 
 /* Frames in use, in clock order */
 static struct list frame_list;
 
-/* Protects frame_list and the pages and pin_cnt of every frame.  Never held
-   during I/O. */
+/* Protects frame_list, share_table and the pages and pin_cnt of every
+   frame. Never held during I/O. */
 static struct lock frame_lock;
 
+/* Frames holding a shared read only page keyed by file and offset */
+static struct hash share_table;
+
+static unsigned share_hash (const struct hash_elem *e, void *aux);
+static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
+                        void *aux);
 /* Stubs so the VM build links.  Replaced by the real frame table. */
 
-/* Sets up the frame table.  Called once at boot. */
+/* Sets up the frame table.  Called once at boot, once malloc works. */
 void
 frame_init (void)
 {
     list_init (&frame_list);
     lock_init (&frame_lock);
+    if (!hash_init (&share_table, share_hash, share_less, NULL))
+    {
+        PANIC ("Unable to initialise the frame share table.");
+    }
+}
+
+/* Hashes the file and page number the frame holding E is shared under. The
+   page number is hashed since the low bits of the offset are always zero */
+static unsigned
+share_hash (const struct hash_elem *e, void *aux UNUSED)
+{
+    const struct frame *f = hash_entry (e, struct frame, share_elem);
+
+    return file_hash (f->share_file) ^ hash_int (f->share_ofs / PGSIZE);
+}
+
+/* Returns true if the frame holding A is shared under an earlier file than
+   the frame holding B or under the same file at an earlier offset. Files
+   are ordered by their inodes. */
+static bool
+share_less (const struct hash_elem *a, const struct hash_elem *b,
+            void *aux UNUSED)
+{
+    const struct frame *fa = hash_entry (a, struct frame, share_elem);
+    const struct frame *fb = hash_entry (b, struct frame, share_elem);
+
+    if (!file_compare (fa->share_file, fb->share_file))
+    {
+        return file_less (fa->share_file, fb->share_file);
+    }
+    return fa->share_ofs < fb->share_ofs;
 }
 
 
