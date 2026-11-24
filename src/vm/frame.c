@@ -87,12 +87,20 @@ frame_share_register (struct frame *f UNUSED, struct file *file UNUSED,
 {
 }
 
+/* Keeps F from being evicted until it is unpinned */
 void
-frame_pin (struct frame *f UNUSED)
+frame_pin (struct frame *f)
 {
+    lock_acquire (&frame_lock);
+    f->pin_cnt++;
+    lock_release (&frame_lock);
 }
 
+/* Lets F be evicted again once every pin on it is dropped */
 void
-frame_unpin (struct frame *f UNUSED)
+frame_unpin (struct frame *f)
 {
+    lock_acquire (&frame_lock);
+    f->pin_cnt--;
+    lock_release (&frame_lock);
 }
