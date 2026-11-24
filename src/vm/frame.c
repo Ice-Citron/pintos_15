@@ -1,8 +1,13 @@
 #include "vm/frame.h"
+#include "threads/synch.h"
 #include <debug.h>
 
 /* Frames in use, in clock order */
 static struct list frame_list;
+
+/* Protects frame_list and the pages and pin_cnt of every frame.  Never held
+   during I/O. */
+static struct lock frame_lock;
 
 /* Stubs so the VM build links.  Replaced by the real frame table. */
 
@@ -11,6 +16,7 @@ void
 frame_init (void)
 {
     list_init (&frame_list);
+    lock_init (&frame_lock);
 }
 
 struct frame *
