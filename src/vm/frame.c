@@ -59,9 +59,19 @@ frame_alloc (struct page *p)
     return f;
 }
 
+/* Takes page P out of frame F and frees F. The caller holds P's lock and
+   has cleared P's mapping and dropped its own pin */
 void
-frame_release (struct frame *f UNUSED, struct page *p UNUSED)
+frame_release (struct frame *f, struct page *p)
 {
+    lock_acquire (&frame_lock);
+    list_remove (&p->frame_elem);
+    p->frame = NULL;
+    list_remove (&f->elem);
+    lock_release (&frame_lock);
+
+    palloc_free_page (f->kpage);
+    free (f);
 }
 
 struct frame *
