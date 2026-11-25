@@ -10,8 +10,8 @@
 /* Frames in use, in clock order */
 static struct list frame_list;
 
-/* Protects frame_list, share_table and the pages and pin_cnt of every
-   frame. Never held during I/O. */
+/* Protects frame_list, share_table and the pages, pin_cnt and evicting of
+   every frame. Never held during I/O or while waiting for a page lock */
 static struct lock frame_lock;
 
 /* Frames holding a shared read only page keyed by file and offset */
@@ -20,6 +20,8 @@ static struct hash share_table;
 static unsigned share_hash (const struct hash_elem *e, void *aux);
 static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
                         void *aux);
+static bool frame_try_lock_owners (struct frame *f);
+static struct frame *frame_evict (struct page *p);
 
 /* Sets up the frame table.  Called once at boot, once malloc works. */
 void
@@ -60,10 +62,9 @@ share_less (const struct hash_elem *a, const struct hash_elem *b,
     return fa->share_ofs < fb->share_ofs;
 }
 
-
-/* Returns a frame for page P, pinned and with P as its only owner or null if
-   the user pool is empty or memory runs out. The caller holds P's lock, and
-   unpins the frame once P is mapped */
+/* Returns a frame for page P pinned and with P as its only owner, evicting a
+   page if the user pool is empty or null if memory runs out. The caller
+   holds P's lock, and unpins the frame once P is mapped */
 struct frame *
 frame_alloc (struct page *p)
 {
@@ -72,7 +73,7 @@ frame_alloc (struct page *p)
 
     if (kpage == NULL)
     {
-        return NULL;
+        return frame_evict (p);
     }
 
     f = malloc (sizeof *f);
@@ -191,4 +192,90 @@ frame_unpin (struct frame *f)
     lock_acquire (&frame_lock);
     f->pin_cnt--;
     lock_release (&frame_lock);
+}
+
+/* Takes the lock of every page in F without waiting. returns true if it holds
+   them all or false, holding none, if one was already taken. The caller
+   holds frame_lock. */
+static bool
+frame_try_lock_owners (struct frame *f)
+{
+  struct list_elem *e;
+
+  for (e = list_begin (&f->pages); e != list_end (&f->pages);
+       e = list_next (e))
+    {
+      struct page *p = list_entry (e, struct page, frame_elem);
+
+      if (!lock_try_acquire (&p->lock))
+        {
+          /* Let go of the locks taken so far */
+          while (e != list_begin (&f->pages))
+            {
+              e = list_prev (e);
+              lock_release (&list_entry (e, struct page, frame_elem)->lock);
+            }
+          return false;
+        }
+    }
+  return true;
+}
+
+/* Evicts the pages of the oldest unshared frame nothing is using and returns
+   it pinned with page P as its only owner. Panics if every frame is pinned
+   or busy. The caller holds P's lock, not frame_lock. */
+static struct frame *
+frame_evict (struct page *p)
+{
+  struct frame *f = NULL;
+  struct list_elem *e, *next;
+
+  /* Pick the oldest frame nothing is using, not a shared one */
+  lock_acquire (&frame_lock);
+  for (e = list_begin (&frame_list); e != list_end (&frame_list);
+       e = list_next (e))
+    {
+      struct frame *cand = list_entry (e, struct frame, elem);
+
+      if (cand->pin_cnt == 0 && !cand->evicting
+          && cand->share_file == NULL
+          && frame_try_lock_owners (cand))
+        {
+          f = cand;
+          break;
+        }
+    }
+  if (f == NULL)
+    {
+      PANIC ("Out of frames: every user frame is pinned or busy");
+    }
+
+  /* Stop others picking it */
+  f->evicting = true;
+  lock_release (&frame_lock);
+
+  /* Save each page and take it out of the frame. Read the next owner before
+     unlocking this one, which may then be freed */
+  for (e = list_begin (&f->pages); e != list_end (&f->pages); e = next)
+    {
+      struct page *owner = list_entry (e, struct page, frame_elem);
+
+      next = list_next (e);
+      page_unload (owner);
+      owner->frame = NULL;
+      list_remove (e);
+      lock_release (&owner->lock);
+    }
+
+  /* Give the frame to P before anyone else can pick it and send it to
+     the back of the list */
+  lock_acquire (&frame_lock);
+  list_push_back (&f->pages, &p->frame_elem);
+  p->frame = f;
+  f->pin_cnt = 1;
+  f->evicting = false;
+  list_remove (&f->elem);
+  list_push_back (&frame_list, &f->elem);
+  lock_release (&frame_lock);
+  return f;
 }
