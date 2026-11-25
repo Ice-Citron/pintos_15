@@ -117,6 +117,13 @@ frame_release (struct frame *f, struct page *p)
             hash_delete (&share_table, &f->share_elem);
         }
     }
+    else if (f->share_file != NULL)
+    {
+        /* P's file may be closed while other pages still map F so key F under
+           the file of one that stays. It has the same inode */
+        f->share_file = list_entry (list_front (&f->pages), struct page,
+                                    frame_elem)->file;
+    }
     lock_release (&frame_lock);
 
     if (unused)
