@@ -10,8 +10,12 @@
 /* Frames in use, in clock order */
 static struct list frame_list;
 
-/* Protects frame_list, share_table and the pages, pin_cnt and evicting of
-   every frame. Never held during I/O or while waiting for a page lock */
+/* Where the next eviction sweep starts, or null for the front of the list */
+static struct list_elem *clock_hand;
+
+/* Protects frame_list, clock_hand, share_table and the pages, pin_cnt and
+   evicting of every frame. Never held during I/O or while waiting for a
+   page lock */
 static struct lock frame_lock;
 
 /* Frames holding a shared read only page keyed by file and offset */
@@ -28,6 +32,7 @@ void
 frame_init (void)
 {
     list_init (&frame_list);
+    clock_hand = NULL;
     lock_init (&frame_lock);
     if (!hash_init (&share_table, share_hash, share_less, NULL))
     {
@@ -112,6 +117,14 @@ frame_release (struct frame *f, struct page *p)
     unused = list_empty (&f->pages);
     if (unused)
     {
+        if (clock_hand == &f->elem)
+        {
+            clock_hand = list_next (&f->elem);
+            if (clock_hand == list_end (&frame_list))
+            {
+                clock_hand = NULL;
+            }
+        }
         list_remove (&f->elem);
         if (f->share_file != NULL)
         {
