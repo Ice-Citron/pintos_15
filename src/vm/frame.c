@@ -5,7 +5,11 @@
 #include "threads/palloc.h"
 #include "threads/synch.h"
 #include "threads/vaddr.h"
+#include "userprog/pagedir.h"
 #include <debug.h>
+
+/* Times eviction goes round the clock before it gives up */
+#define EVICT_ROUNDS 2
 
 /* Frames in use, in clock order */
 static struct list frame_list;
@@ -25,6 +29,7 @@ static unsigned share_hash (const struct hash_elem *e, void *aux);
 static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
                         void *aux);
 static bool frame_try_lock_owners (struct frame *f);
+static struct frame *frame_choose (void);
 static struct frame *frame_evict (struct page *p);
 
 /* Sets up the frame table.  Called once at boot, once malloc works. */
@@ -234,29 +239,62 @@ frame_try_lock_owners (struct frame *f)
   return true;
 }
 
-/* Evicts the pages of the oldest frame nothing is using and returns it
-   pinned with page P as its only owner. Panics if every frame is pinned or
-   busy. The caller holds P's lock, not frame_lock. */
+/* Sweeps the clock once and returns the first frame that has not been used
+   lately, with the lock of every page in it held, or null if there is none.
+   A frame is skipped if it is pinned, being evicted or has a page lock taken.
+   The accessed bit is cleared as the hand passes which gives a frame a
+   second chance. The caller holds frame_lock. */
+static struct frame *
+frame_choose (void)
+{
+    struct list_elem *e = clock_hand != NULL ? clock_hand
+                                             : list_begin (&frame_list);
+    size_t cnt;
+
+    for (cnt = list_size (&frame_list); cnt > 0; cnt--)
+    {
+        struct frame *f = list_entry (e, struct frame, elem);
+        struct page *p;
+
+        /* Move the hand on, wrapping round to the front of the list */
+        e = list_next (e);
+        if (e == list_end (&frame_list))
+        {
+            e = list_begin (&frame_list);
+        }
+        clock_hand = e;
+
+        if (f->pin_cnt > 0 || f->evicting)
+        {
+            continue;
+        }
+        p = list_entry (list_front (&f->pages), struct page, frame_elem);
+        if (pagedir_is_accessed (p->pagedir, p->upage))
+        {
+            pagedir_set_accessed (p->pagedir, p->upage, false);
+        }
+        else if (frame_try_lock_owners (f))
+        {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+/* Evicts the pages of the frame the clock picks and returns it pinned with
+   page P as its only owner. Panics if every frame is pinned or busy. The
+   caller holds P's lock, not frame_lock */
 static struct frame *
 frame_evict (struct page *p)
 {
   struct frame *f = NULL;
   struct list_elem *e, *next;
 
-  /* Pick the oldest frame nothing is using */
+  /* Pick a frame not used lately. */
   lock_acquire (&frame_lock);
-  for (e = list_begin (&frame_list); e != list_end (&frame_list);
-       e = list_next (e))
+  for (round = 0; f == NULL && round < EVICT_ROUNDS; round++)
     {
-      struct frame *cand = list_entry (e, struct frame, elem);
-
-      if (cand->pin_cnt == 0 && !cand->evicting
-          && cand->share_file == NULL
-          && frame_try_lock_owners (cand))
-        {
-          f = cand;
-          break;
-        }
+      f = frame_choose ();
     }
   if (f == NULL)
     {
@@ -286,15 +324,12 @@ frame_evict (struct page *p)
       lock_release (&owner->lock);
     }
 
-  /* Give the frame to P before anyone else can pick it and send it to
-     the back of the list */
+  /* Give the frame to P before anyone else can pick it */
   lock_acquire (&frame_lock);
   list_push_back (&f->pages, &p->frame_elem);
   p->frame = f;
   f->pin_cnt = 1;
   f->evicting = false;
-  list_remove (&f->elem);
-  list_push_back (&frame_list, &f->elem);
   lock_release (&frame_lock);
   return f;
 }
