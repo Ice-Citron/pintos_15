@@ -221,16 +221,16 @@ frame_try_lock_owners (struct frame *f)
   return true;
 }
 
-/* Evicts the pages of the oldest unshared frame nothing is using and returns
-   it pinned with page P as its only owner. Panics if every frame is pinned
-   or busy. The caller holds P's lock, not frame_lock. */
+/* Evicts the pages of the oldest frame nothing is using and returns it
+   pinned with page P as its only owner. Panics if every frame is pinned or
+   busy. The caller holds P's lock, not frame_lock. */
 static struct frame *
 frame_evict (struct page *p)
 {
   struct frame *f = NULL;
   struct list_elem *e, *next;
 
-  /* Pick the oldest frame nothing is using, not a shared one */
+  /* Pick the oldest frame nothing is using */
   lock_acquire (&frame_lock);
   for (e = list_begin (&frame_list); e != list_end (&frame_list);
        e = list_next (e))
@@ -250,8 +250,14 @@ frame_evict (struct page *p)
       PANIC ("Out of frames: every user frame is pinned or busy");
     }
 
-  /* Stop others picking it */
+    /* Stop others sharing or picking it. Its pages are all locked so the
+       files in the share table are still open */
   f->evicting = true;
+  if (f->share_file != NULL)
+    {
+      hash_delete (&share_table, &f->share_elem);
+      f->share_file = NULL;
+    }
   lock_release (&frame_lock);
 
   /* Save each page and take it out of the frame. Read the next owner before
