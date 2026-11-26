@@ -129,9 +129,15 @@ mmap_unmap_all (void)
     }
 }
 
+/* Writes PAGE's data from KPAGE back to its file. Only READ_BYTES are
+   written, as the zero tail past the end of the file must be dropped. 
+   Called by page_remove() on munmap or exit, and by page_unload() when
+   eviction picks a dirty mmap page. Both must hold PAGE's lock, so that
+   no other thread loads or frees PAGE during the write. */
 void
-mmap_write_back (struct page *p UNUSED, const void *kpage UNUSED)
+mmap_write_back (struct page *page, const void *kpage)
 {
+  file_write_at (page->file, kpage, page->read_bytes, page->ofs);
 }
 
 /* Returns current process's mapping with ID, or NULL if none. */
