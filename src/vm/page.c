@@ -1,6 +1,8 @@
 #include "vm/page.h"
 #include <debug.h>
+#include "threads/thread.h"
 #include "threads/vaddr.h"
+#include "userprog/process.h"
 
 static unsigned page_hash (const struct hash_elem *e, void *aux);
 static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
@@ -39,13 +41,24 @@ page_table_destroy (struct hash *spt)
   hash_destroy (spt, NULL);
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Returns the current process's page containing UADDR, or a null pointer
+   if it has none. */
 struct page *
-page_lookup (const void *uaddr UNUSED)
+page_lookup (const void *uaddr)
 {
-  return NULL;
+  struct page probe;
+  struct hash_elem *e;
+
+  probe.upage = pg_round_down (uaddr);
+  e = hash_find (&thread_current ()->process->spt, &probe.elem);
+  if (e == NULL)
+    {
+      return NULL;
+    }
+  return hash_entry (e, struct page, elem);
 }
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 bool
 page_add_file (void *upage UNUSED, struct file *file UNUSED,
