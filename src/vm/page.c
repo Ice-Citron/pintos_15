@@ -1,5 +1,6 @@
 #include "vm/page.h"
 #include <debug.h>
+#include "threads/malloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
 #include "userprog/process.h"
@@ -7,6 +8,8 @@
 static unsigned page_hash (const struct hash_elem *e, void *aux);
 static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
                        void *aux);
+static struct page *page_create (void *upage, enum page_kind kind,
+                                 bool writable);
 
 /* Hashes the page holding E by its page number.  The low bits of a page
    address are always zero, so the page number spreads better. */
@@ -58,18 +61,53 @@ page_lookup (const void *uaddr)
   return hash_entry (e, struct page, elem);
 }
 
+/* Adds a page of KIND at UPAGE to the current process's page table, not yet
+   in a frame.  Returns the page, or a null pointer if there is no memory
+   or UPAGE already has a page. */
+static struct page *
+page_create (void *upage, enum page_kind kind, bool writable)
+{
+  struct page *p;
+
+  ASSERT (pg_ofs (upage) == 0);
+
+  p = malloc (sizeof *p);
+  if (p == NULL)
+    {
+      return NULL;
+    }
+  p->upage = upage;
+  p->pagedir = thread_current ()->process->pagedir;
+  p->writable = writable;
+  p->kind = kind;
+  p->file = NULL;
+  p->ofs = 0;
+  p->read_bytes = 0;
+  p->swap_slot = 0;
+  p->frame = NULL;
+  lock_init (&p->lock);
+
+  if (hash_insert (&thread_current ()->process->spt, &p->elem) != NULL)
+    {
+      free (p);
+      return NULL;
+    }
+  return p;
+}
+
+/* Adds an all-zero page at UPAGE.  Returns false on failure. */
+bool
+page_add_zero (void *upage, bool writable)
+{
+  return page_create (upage, PAGE_ZERO, writable) != NULL;
+}
+
 /* Stubs until the rest of the supplemental page table is written. */
 
 bool
 page_add_file (void *upage UNUSED, struct file *file UNUSED,
                off_t ofs UNUSED, uint32_t read_bytes UNUSED,
                bool writable UNUSED)
-{
-  return false;
-}
-
-bool
-page_add_zero (void *upage UNUSED, bool writable UNUSED)
 {
   return false;
 }
