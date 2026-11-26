@@ -13,6 +13,7 @@
 #include "userprog/gdt.h"
 #include "userprog/pagedir.h"
 #include "userprog/tss.h"
+#include "vm/mmap.c"
 #include <debug.h>
 #include <inttypes.h>
 #include <round.h>
@@ -255,6 +256,9 @@ process_init (struct thread *t, struct child_record *record)
   process->executable = NULL;
   list_init (&process->children);
   process->next_fd = FD_INIT;
+#ifdef VM
+  mmap_table_init (&process->mmaps);
+#endif
 
   /* Link thread to its process. */
   t->process = process;

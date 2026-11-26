@@ -1,11 +1,13 @@
 #include "vm/mmap.h"
 #include <debug.h>
 
-/* Stubs so the VM build links.  Replaced by memory mapped files. */
-
+/* Initialises TABLE to hold no mappings. No lock is needed because only the
+   owning process use TABLE. */
 void
 mmap_table_init (struct mmap_table *table UNUSED)
 {
+  list_init (&table->maps);
+  table->next_id = 0;
 }
 
 mapid_t
