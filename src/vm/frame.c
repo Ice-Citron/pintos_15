@@ -8,7 +8,8 @@
 #include "userprog/pagedir.h"
 #include <debug.h>
 
-/* Times eviction goes round the clock before it gives up */
+/* Times eviction goes round the clock before it gives up. Each time round
+   is a sweep for a clean frame then one for any frame not used lately */
 #define EVICT_ROUNDS 2
 
 /* Frames in use, in clock order */
@@ -29,7 +30,7 @@ static unsigned share_hash (const struct hash_elem *e, void *aux);
 static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
                         void *aux);
 static bool frame_try_lock_owners (struct frame *f);
-static struct frame *frame_choose (void);
+static struct frame *frame_choose (bool second_pass);
 static struct frame *frame_evict (struct page *p);
 
 /* Sets up the frame table.  Called once at boot, once malloc works. */
@@ -239,14 +240,15 @@ frame_try_lock_owners (struct frame *f)
   return true;
 }
 
-/* Sweeps the clock once and returns the first frame that has not been used
-   lately, with the lock of every page in it held, or null if there is none.
-   A frame is skipped if it is pinned, being evicted or has a page lock taken.
-   The accessed bits are cleared as the hand passes which gives a frame a
-   second chance. Bits are read from every page in a shared frame. The
-   caller holds frame_lock */
+/* Sweeps the clock once and returns the first frame that will do with the
+   lock of every page in it held or null if none will. A frame will not do
+   if it is pinned, being evicted, used lately or has a page lock taken. The
+   first sweep also skips dirty frames as evicting one costs a write. The
+   second takes them, and clears the accessed bits it passes so that a frame
+   not used since the last sweep goes next. Bits are read from every page in
+   a shared frame. The caller holds frame_lock */
 static struct frame *
-frame_choose (void)
+frame_choose (bool second_pass)
 {
     struct list_elem *e = clock_hand != NULL ? clock_hand
                                              : list_begin (&frame_list);
@@ -257,6 +259,7 @@ frame_choose (void)
         struct frame *f = list_entry (e, struct frame, elem);
         struct list_elem *o;
         bool accessed = false;
+        bool dirty = false;
 
         /* Move the hand on, wrapping round to the front of the list */
         e = list_next (e);
@@ -278,10 +281,14 @@ frame_choose (void)
             if (pagedir_is_accessed (p->pagedir, p->upage))
             {
                 accessed = true;
-                pagedir_set_accessed (p->pagedir, p->upage, false);
+                if (second_pass)
+                {
+                    pagedir_set_accessed (p->pagedir, p->upage, false);
+                }
             }
+            dirty |= pagedir_is_dirty (p->pagedir, p->upage);
         }
-        if (!accessed && frame_try_lock_owners (f))
+        if (!accessed && (second_pass || !dirty) && frame_try_lock_owners (f))
         {
             return f;
         }
@@ -298,11 +305,15 @@ frame_evict (struct page *p)
   struct frame *f = NULL;
   struct list_elem *e, *next;
 
-  /* Pick a frame not used lately. */
+  /* Pick a frame, clean ones first */
   lock_acquire (&frame_lock);
   for (round = 0; f == NULL && round < EVICT_ROUNDS; round++)
     {
-      f = frame_choose ();
+      f = frame_choose (false);
+      if (f == NULL)
+      {
+          f = frame_choose (true);
+      }
     }
   if (f == NULL)
     {
