@@ -242,8 +242,9 @@ frame_try_lock_owners (struct frame *f)
 /* Sweeps the clock once and returns the first frame that has not been used
    lately, with the lock of every page in it held, or null if there is none.
    A frame is skipped if it is pinned, being evicted or has a page lock taken.
-   The accessed bit is cleared as the hand passes which gives a frame a
-   second chance. The caller holds frame_lock. */
+   The accessed bits are cleared as the hand passes which gives a frame a
+   second chance. Bits are read from every page in a shared frame. The
+   caller holds frame_lock */
 static struct frame *
 frame_choose (void)
 {
@@ -254,7 +255,8 @@ frame_choose (void)
     for (cnt = list_size (&frame_list); cnt > 0; cnt--)
     {
         struct frame *f = list_entry (e, struct frame, elem);
-        struct page *p;
+        struct list_elem *o;
+        bool accessed = false;
 
         /* Move the hand on, wrapping round to the front of the list */
         e = list_next (e);
@@ -268,12 +270,18 @@ frame_choose (void)
         {
             continue;
         }
-        p = list_entry (list_front (&f->pages), struct page, frame_elem);
-        if (pagedir_is_accessed (p->pagedir, p->upage))
+        for (o = list_begin (&f->pages); o != list_end (&f->pages);
+            o = list_next (o))
         {
-            pagedir_set_accessed (p->pagedir, p->upage, false);
+            struct page *p = list_entry (o, struct page, frame_elem);
+
+            if (pagedir_is_accessed (p->pagedir, p->upage))
+            {
+                accessed = true;
+                pagedir_set_accessed (p->pagedir, p->upage, false);
+            }
         }
-        else if (frame_try_lock_owners (f))
+        if (!accessed && frame_try_lock_owners (f))
         {
             return f;
         }
