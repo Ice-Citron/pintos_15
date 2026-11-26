@@ -1,14 +1,38 @@
 #include "vm/page.h"
 #include <debug.h>
+#include "threads/vaddr.h"
 
-/* Stubs so the VM build links.  Replaced by the real supplemental page
-   table. */
+static unsigned page_hash (const struct hash_elem *e, void *aux);
+static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
+                       void *aux);
 
-bool
-page_table_init (struct hash *spt UNUSED)
+/* Hashes the page holding E by its page number.  The low bits of a page
+   address are always zero, so the page number spreads better. */
+static unsigned
+page_hash (const struct hash_elem *e, void *aux UNUSED)
 {
-  return true;
+  return hash_int (pg_no (hash_entry (e, struct page, elem)->upage));
 }
+
+/* Returns true if the page holding A has a lower address than the one
+   holding B. */
+static bool
+page_less (const struct hash_elem *a, const struct hash_elem *b,
+           void *aux UNUSED)
+{
+  return hash_entry (a, struct page, elem)->upage
+         < hash_entry (b, struct page, elem)->upage;
+}
+
+/* Initialises SPT as an empty supplemental page table.  Returns false if
+   there is no memory for it. */
+bool
+page_table_init (struct hash *spt)
+{
+  return hash_init (spt, page_hash, page_less, NULL);
+}
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 void
 page_table_destroy (struct hash *spt UNUSED)
