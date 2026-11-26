@@ -128,14 +128,28 @@ page_add_file (void *upage, struct file *file, off_t ofs,
   return true;
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Adds a writable page at UPAGE mapped to READ_BYTES of FILE at offset OFS.
+   Returns false on failure. */
 bool
-page_add_mmap (void *upage UNUSED, struct file *file UNUSED,
-               off_t ofs UNUSED, uint32_t read_bytes UNUSED)
+page_add_mmap (void *upage, struct file *file, off_t ofs,
+               uint32_t read_bytes)
 {
-  return false;
+  struct page *p;
+
+  ASSERT (read_bytes <= PGSIZE);
+
+  p = page_create (upage, PAGE_MMAP, true);
+  if (p == NULL)
+    {
+      return false;
+    }
+  p->file = file;
+  p->ofs = ofs;
+  p->read_bytes = read_bytes;
+  return true;
 }
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 bool
 page_load (struct page *p UNUSED, bool pin UNUSED)
