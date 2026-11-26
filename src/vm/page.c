@@ -102,15 +102,33 @@ page_add_zero (void *upage, bool writable)
   return page_create (upage, PAGE_ZERO, writable) != NULL;
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Adds a page at UPAGE whose first READ_BYTES come from FILE at offset OFS
+   and the rest are zero.  A page with nothing to read is made a zero page,
+   so it is never read from disk.  Returns false on failure. */
 bool
-page_add_file (void *upage UNUSED, struct file *file UNUSED,
-               off_t ofs UNUSED, uint32_t read_bytes UNUSED,
-               bool writable UNUSED)
+page_add_file (void *upage, struct file *file, off_t ofs,
+               uint32_t read_bytes, bool writable)
 {
-  return false;
+  struct page *p;
+
+  ASSERT (read_bytes <= PGSIZE);
+
+  if (read_bytes == 0)
+    {
+      return page_add_zero (upage, writable);
+    }
+  p = page_create (upage, PAGE_FILE, writable);
+  if (p == NULL)
+    {
+      return false;
+    }
+  p->file = file;
+  p->ofs = ofs;
+  p->read_bytes = read_bytes;
+  return true;
 }
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 bool
 page_add_mmap (void *upage UNUSED, struct file *file UNUSED,
