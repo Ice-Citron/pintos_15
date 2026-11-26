@@ -13,7 +13,7 @@
 #include "userprog/gdt.h"
 #include "userprog/pagedir.h"
 #include "userprog/tss.h"
-#include "vm/mmap.c"
+#include "vm/mmap.h"
 #include <debug.h>
 #include <inttypes.h>
 #include <round.h>
