@@ -32,12 +32,14 @@ page_table_init (struct hash *spt)
   return hash_init (spt, page_hash, page_less, NULL);
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Frees the memory SPT itself uses. */
 void
-page_table_destroy (struct hash *spt UNUSED)
+page_table_destroy (struct hash *spt)
 {
+  hash_destroy (spt, NULL);
 }
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 struct page *
 page_lookup (const void *uaddr UNUSED)
