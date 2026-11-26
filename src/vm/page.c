@@ -1,13 +1,17 @@
 #include "vm/page.h"
 #include <debug.h>
+#include "devices/swap.h"
 #include "threads/malloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
+#include "userprog/pagedir.h"
 #include "userprog/process.h"
+#include "vm/frame.h"
 
 static unsigned page_hash (const struct hash_elem *e, void *aux);
 static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
                        void *aux);
+static void page_discard (struct hash_elem *e, void *aux);
 static struct page *page_create (void *upage, enum page_kind kind,
                                  bool writable);
 
@@ -37,11 +41,33 @@ page_table_init (struct hash *spt)
   return hash_init (spt, page_hash, page_less, NULL);
 }
 
-/* Frees the memory SPT itself uses. */
+/* Frees every page in SPT, with its frame or swap slot, then SPT itself.
+   Nothing is saved, because the process is exiting. */
 void
 page_table_destroy (struct hash *spt)
 {
-  hash_destroy (spt, NULL);
+  hash_destroy (spt, page_discard);
+}
+
+/* Frees the page holding E and whatever holds its data.  Taking the page's
+   lock first waits for any eviction of it to finish. */
+static void
+page_discard (struct hash_elem *e, void *aux UNUSED)
+{
+  struct page *p = hash_entry (e, struct page, elem);
+
+  lock_acquire (&p->lock);
+  if (p->frame != NULL)
+    {
+      pagedir_clear_page (p->pagedir, p->upage);
+      frame_release (p->frame, p);
+    }
+  else if (p->kind == PAGE_SWAP)
+    {
+      swap_drop (p->swap_slot);
+    }
+  lock_release (&p->lock);
+  free (p);
 }
 
 /* Returns the current process's page containing UADDR, or a null pointer
