@@ -1,6 +1,8 @@
 #include "vm/page.h"
 #include <debug.h>
+#include <string.h>
 #include "devices/swap.h"
+#include "filesys/file.h"
 #include "threads/malloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
@@ -14,6 +16,7 @@ static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
 static void page_discard (struct hash_elem *e, void *aux);
 static struct page *page_create (void *upage, enum page_kind kind,
                                  bool writable);
+static bool page_read (struct page *p, void *kpage);
 
 /* Hashes the page holding E by its page number.  The low bits of a page
    address are always zero, so the page number spreads better. */
@@ -175,13 +178,61 @@ page_add_mmap (void *upage, struct file *file, off_t ofs,
   return true;
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Loads P into a new frame and maps it.  If PIN, the frame stays pinned
+   until page_unpin ().  Returns false if there is no frame or P cannot be
+   read. */
 bool
-page_load (struct page *p UNUSED, bool pin UNUSED)
+page_load (struct page *p, bool pin)
 {
-  return false;
+  struct frame *f;
+  bool success = false;
+
+  lock_acquire (&p->lock);
+  f = frame_alloc (p);
+  if (f != NULL)
+    {
+      success = page_read (p, f->kpage)
+                && pagedir_set_page (p->pagedir, p->upage, f->kpage,
+                                     p->writable);
+      if (!success)
+        {
+          frame_release (f, p);
+          p->frame = NULL;
+        }
+      else if (!pin)
+        {
+          frame_unpin (f);
+        }
+    }
+  lock_release (&p->lock);
+  return success;
 }
+
+/* Fills KPAGE with P's data.  Returns false if the file read comes up
+   short. */
+static bool
+page_read (struct page *p, void *kpage)
+{
+  switch (p->kind)
+    {
+    case PAGE_ZERO:
+      memset (kpage, 0, PGSIZE);
+      return true;
+    case PAGE_FILE:
+    case PAGE_MMAP:
+      if (file_read_at (p->file, kpage, p->read_bytes, p->ofs)
+          != (off_t) p->read_bytes)
+        {
+          return false;
+        }
+      memset ((uint8_t *) kpage + p->read_bytes, 0, PGSIZE - p->read_bytes);
+      return true;
+    default:
+      NOT_REACHED ();
+    }
+}
+
+/* Stubs until the rest of the supplemental page table is written. */
 
 void
 page_unload (struct page *p UNUSED)
