@@ -191,17 +191,28 @@ page_load (struct page *p, bool pin)
   f = frame_alloc (p);
   if (f != NULL)
     {
-      success = page_read (p, f->kpage)
-                && pagedir_set_page (p->pagedir, p->upage, f->kpage,
-                                     p->writable);
+      /* Mapped before it is read, so a failed mapping cannot lose a swap
+         slot's data.  Only this thread runs in P's pagedir. */
+      success = pagedir_set_page (p->pagedir, p->upage, f->kpage,
+                                  p->writable)
+                && page_read (p, f->kpage);
       if (!success)
         {
+          pagedir_clear_page (p->pagedir, p->upage);
           frame_release (f, p);
           p->frame = NULL;
         }
-      else if (!pin)
+      else
         {
-          frame_unpin (f);
+          /* Its swap slot is now free, so eviction must write it out. */
+          if (p->kind == PAGE_SWAP)
+            {
+              pagedir_set_dirty (p->pagedir, p->upage, true);
+            }
+          if (!pin)
+            {
+              frame_unpin (f);
+            }
         }
     }
   lock_release (&p->lock);
@@ -227,9 +238,11 @@ page_read (struct page *p, void *kpage)
         }
       memset ((uint8_t *) kpage + p->read_bytes, 0, PGSIZE - p->read_bytes);
       return true;
-    default:
-      NOT_REACHED ();
+    case PAGE_SWAP:
+      swap_in (kpage, p->swap_slot);
+      return true;
     }
+  NOT_REACHED ();
 }
 
 /* Stubs until the rest of the supplemental page table is written. */
