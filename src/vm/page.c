@@ -16,6 +16,7 @@ static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
 static void page_discard (struct hash_elem *e, void *aux);
 static struct page *page_create (void *upage, enum page_kind kind,
                                  bool writable);
+static struct frame *page_map_frame (struct page *p);
 static bool page_read (struct page *p, void *kpage);
 
 /* Hashes the page holding E by its page number.  The low bits of a page
@@ -178,45 +179,72 @@ page_add_mmap (void *upage, struct file *file, off_t ofs,
   return true;
 }
 
-/* Loads P into a new frame and maps it.  If PIN, the frame stays pinned
-   until page_unpin ().  Returns false if there is no frame or P cannot be
-   read. */
+/* Loads P into a frame and maps it.  If PIN, the frame stays pinned until
+   page_unpin ().  Returns false if there is no frame or P cannot be read. */
 bool
 page_load (struct page *p, bool pin)
 {
   struct frame *f;
-  bool success = false;
 
   lock_acquire (&p->lock);
-  f = frame_alloc (p);
+  f = page_map_frame (p);
   if (f != NULL)
     {
-      /* Mapped before it is read, so a failed mapping cannot lose a swap
-         slot's data.  Only this thread runs in P's pagedir. */
-      success = pagedir_set_page (p->pagedir, p->upage, f->kpage,
-                                  p->writable)
-                && page_read (p, f->kpage);
-      if (!success)
+      /* Its swap slot is now free, so eviction must write it out. */
+      if (p->kind == PAGE_SWAP)
         {
-          pagedir_clear_page (p->pagedir, p->upage);
-          frame_release (f, p);
-          p->frame = NULL;
+          pagedir_set_dirty (p->pagedir, p->upage, true);
         }
-      else
+      if (!pin)
         {
-          /* Its swap slot is now free, so eviction must write it out. */
-          if (p->kind == PAGE_SWAP)
-            {
-              pagedir_set_dirty (p->pagedir, p->upage, true);
-            }
-          if (!pin)
-            {
-              frame_unpin (f);
-            }
+          frame_unpin (f);
         }
     }
   lock_release (&p->lock);
-  return success;
+  return f != NULL;
+}
+
+/* Maps P to a pinned frame holding its data, reusing another process's
+   frame if P is read-only code.  Returns the frame, or a null pointer on
+   failure.  P's lock must be held. */
+static struct frame *
+page_map_frame (struct page *p)
+{
+  bool shareable = p->kind == PAGE_FILE && !p->writable;
+  struct frame *f = NULL;
+  bool fresh;
+
+  if (shareable)
+    {
+      f = frame_share_find (p->file, p->ofs, p);
+    }
+  fresh = f == NULL;
+  if (fresh)
+    {
+      f = frame_alloc (p);
+      if (f == NULL)
+        {
+          return NULL;
+        }
+    }
+
+  /* Mapped before it is read, so a failed mapping cannot lose a swap
+     slot's data.  Only this thread runs in P's pagedir. */
+  if (pagedir_set_page (p->pagedir, p->upage, f->kpage, p->writable)
+      && (!fresh || page_read (p, f->kpage)))
+    {
+      if (fresh && shareable)
+        {
+          frame_share_register (f, p->file, p->ofs);
+        }
+      return f;
+    }
+
+  pagedir_clear_page (p->pagedir, p->upage);
+  frame_unpin (f);
+  frame_release (f, p);
+  p->frame = NULL;
+  return NULL;
 }
 
 /* Fills KPAGE with P's data.  Returns false if the file read comes up
