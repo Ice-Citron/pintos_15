@@ -304,6 +304,7 @@ frame_evict (struct page *p)
 {
   struct frame *f = NULL;
   struct list_elem *e, *next;
+  int round;
 
   /* Pick a frame, clean ones first */
   lock_acquire (&frame_lock);
