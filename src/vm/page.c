@@ -1,4 +1,5 @@
 #include "vm/page.h"
+#include <bitmap.h>
 #include <debug.h>
 #include <string.h>
 #include "devices/swap.h"
@@ -9,6 +10,7 @@
 #include "userprog/pagedir.h"
 #include "userprog/process.h"
 #include "vm/frame.h"
+#include "vm/mmap.h"
 #include "vm/stack.h"
 
 static unsigned page_hash (const struct hash_elem *e, void *aux);
@@ -345,13 +347,41 @@ page_unpin (const void *uaddr)
   frame_unpin (p->frame);
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
-
+/* Saves P so that its frame can be reused.  A dirty mmap page is written
+   back to its file and any other dirty page goes to swap.  A clean page is
+   not saved, since it can be read again.  The caller holds P's lock, and
+   clears P's frame afterwards. */
 void
-page_unload (struct page *p UNUSED)
+page_unload (struct page *p)
 {
+  void *kpage = p->frame->kpage;
+  size_t slot;
+
+  /* Unmapped first, so the owner cannot write while the page is saved.  The
+     dirty bit survives the clear. */
+  pagedir_clear_page (p->pagedir, p->upage);
+  if (!pagedir_is_dirty (p->pagedir, p->upage))
+    {
+      return;
+    }
+
+  if (p->kind == PAGE_MMAP)
+    {
+      mmap_write_back (p, kpage);
+    }
+  else
+    {
+      slot = swap_out (kpage);
+      if (slot == BITMAP_ERROR)
+        {
+          PANIC ("Out of swap space");
+        }
+      p->kind = PAGE_SWAP;
+      p->swap_slot = slot;
+    }
 }
 
+/* Stubs until the rest of the supplemental page table is written. */
 void
 page_remove (struct page *p UNUSED)
 {
