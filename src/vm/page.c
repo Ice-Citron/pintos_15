@@ -179,25 +179,38 @@ page_add_mmap (void *upage, struct file *file, off_t ofs,
   return true;
 }
 
-/* Loads P into a frame and maps it.  If PIN, the frame stays pinned until
-   page_unpin ().  Returns false if there is no frame or P cannot be read. */
+/* Makes sure P is in a frame and mapped, loading it if it is not.  If PIN,
+   the frame stays pinned until page_unpin ().  Returns false if there is
+   no frame or P cannot be read. */
 bool
 page_load (struct page *p, bool pin)
 {
   struct frame *f;
 
   lock_acquire (&p->lock);
-  f = page_map_frame (p);
+  f = p->frame;
   if (f != NULL)
     {
-      /* Its swap slot is now free, so eviction must write it out. */
-      if (p->kind == PAGE_SWAP)
+      /* Already in memory, as when a syscall pins a loaded buffer. */
+      if (pin)
         {
-          pagedir_set_dirty (p->pagedir, p->upage, true);
+          frame_pin (f);
         }
-      if (!pin)
+    }
+  else
+    {
+      f = page_map_frame (p);
+      if (f != NULL)
         {
-          frame_unpin (f);
+          /* Its swap slot is now free, so eviction must write it out. */
+          if (p->kind == PAGE_SWAP)
+            {
+              pagedir_set_dirty (p->pagedir, p->upage, true);
+            }
+          if (!pin)
+            {
+              frame_unpin (f);
+            }
         }
     }
   lock_release (&p->lock);
