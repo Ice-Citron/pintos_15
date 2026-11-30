@@ -390,8 +390,19 @@ page_unload (struct page *p)
     }
 }
 
-/* Stubs until the rest of the supplemental page table is written. */
+/* Removes P from the current process's page table and frees it.  A dirty
+   mmap page is written back first.  Used by munmap. */
 void
-page_remove (struct page *p UNUSED)
+page_remove (struct page *p)
 {
+  lock_acquire (&p->lock);
+  /* Only a mapped file outlives the page, so only it is saved. */
+  if (p->frame != NULL && p->kind == PAGE_MMAP)
+    {
+      page_unload (p);
+    }
+  page_free_data (p);
+  hash_delete (&thread_current ()->process->spt, &p->elem);
+  lock_release (&p->lock);
+  free (p);
 }
