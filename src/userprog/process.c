@@ -481,6 +481,8 @@ process_exit (int exit_code)
         }
 
 #ifdef VM
+      /* Mappings first, so their dirty pages reach the file. */
+      mmap_unmap_all ();
       page_table_destroy (&cur->spt);
 #endif
 
