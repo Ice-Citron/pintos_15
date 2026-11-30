@@ -19,6 +19,8 @@ static struct page *page_create (void *upage, enum page_kind kind,
                                  bool writable);
 static struct frame *page_map_frame (struct page *p);
 static bool page_read (struct page *p, void *kpage);
+static struct page *page_for_access (const void *uaddr, bool write,
+                                     const void *esp);
 
 /* Hashes the page holding E by its page number.  The low bits of a page
    address are always zero, so the page number spreads better. */
@@ -286,29 +288,61 @@ page_read (struct page *p, void *kpage)
   NOT_REACHED ();
 }
 
+/* Returns the current process's page for an access to UADDR, growing the
+   stack first if UADDR is a stack access, where ESP is the user stack
+   pointer.  Returns a null pointer if the access is invalid. */
+static struct page *
+page_for_access (const void *uaddr, bool write, const void *esp)
+{
+  struct page *p;
+
+  if (!is_user_vaddr (uaddr))
+    {
+      return NULL;
+    }
+  p = page_lookup (uaddr);
+  if (p == NULL && stack_is_access (uaddr, esp)
+      && stack_grow (pg_round_down (uaddr)))
+    {
+      p = page_lookup (uaddr);
+    }
+  if (p == NULL || (write && !p->writable))
+    {
+      return NULL;
+    }
+  return p;
+}
+
 /* Handles a user page fault at FAULT_ADDR, where ESP is the user stack
    pointer.  Loads the page, growing the stack first if needed.  Returns
    false if the access is invalid and the process must be killed. */
 bool
 page_fault_handle (void *fault_addr, bool write, void *esp)
 {
-  struct page *p;
+  struct page *p = page_for_access (fault_addr, write, esp);
 
-  if (!is_user_vaddr (fault_addr))
-    {
-      return false;
-    }
-  p = page_lookup (fault_addr);
-  if (p == NULL && stack_is_access (fault_addr, esp)
-      && stack_grow (fault_addr))
-    {
-      p = page_lookup (fault_addr);
-    }
-  if (p == NULL || (write && !p->writable))
-    {
-      return false;
-    }
-  return page_load (p, false);
+  return p != NULL && page_load (p, false);
+}
+
+/* Loads the page holding UADDR and pins it, so a syscall can use it without
+   faulting.  Fails if UADDR is invalid, or read-only and WRITE is true. */
+bool
+page_pin (const void *uaddr, bool write)
+{
+  struct page *p = page_for_access (uaddr, write,
+                                    thread_current ()->process->user_esp);
+
+  return p != NULL && page_load (p, true);
+}
+
+/* Unpins the page holding UADDR, pinned by page_pin (). */
+void
+page_unpin (const void *uaddr)
+{
+  struct page *p = page_lookup (uaddr);
+
+  ASSERT (p != NULL && p->frame != NULL);
+  frame_unpin (p->frame);
 }
 
 /* Stubs until the rest of the supplemental page table is written. */
@@ -320,16 +354,5 @@ page_unload (struct page *p UNUSED)
 
 void
 page_remove (struct page *p UNUSED)
-{
-}
-
-bool
-page_pin (const void *uaddr UNUSED, bool write UNUSED)
-{
-  return false;
-}
-
-void
-page_unpin (const void *uaddr UNUSED)
 {
 }
