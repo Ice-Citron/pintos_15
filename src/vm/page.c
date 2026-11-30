@@ -257,7 +257,6 @@ page_map_frame (struct page *p)
   pagedir_clear_page (p->pagedir, p->upage);
   frame_unpin (f);
   frame_release (f, p);
-  p->frame = NULL;
   return NULL;
 }
 
