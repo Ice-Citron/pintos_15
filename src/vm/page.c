@@ -9,6 +9,7 @@
 #include "userprog/pagedir.h"
 #include "userprog/process.h"
 #include "vm/frame.h"
+#include "vm/stack.h"
 
 static unsigned page_hash (const struct hash_elem *e, void *aux);
 static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
@@ -286,6 +287,31 @@ page_read (struct page *p, void *kpage)
   NOT_REACHED ();
 }
 
+/* Handles a user page fault at FAULT_ADDR, where ESP is the user stack
+   pointer.  Loads the page, growing the stack first if needed.  Returns
+   false if the access is invalid and the process must be killed. */
+bool
+page_fault_handle (void *fault_addr, bool write, void *esp)
+{
+  struct page *p;
+
+  if (!is_user_vaddr (fault_addr))
+    {
+      return false;
+    }
+  p = page_lookup (fault_addr);
+  if (p == NULL && stack_is_access (fault_addr, esp)
+      && stack_grow (fault_addr))
+    {
+      p = page_lookup (fault_addr);
+    }
+  if (p == NULL || (write && !p->writable))
+    {
+      return false;
+    }
+  return page_load (p, false);
+}
+
 /* Stubs until the rest of the supplemental page table is written. */
 
 void
@@ -296,13 +322,6 @@ page_unload (struct page *p UNUSED)
 void
 page_remove (struct page *p UNUSED)
 {
-}
-
-bool
-page_fault_handle (void *fault_addr UNUSED, bool write UNUSED,
-                   void *esp UNUSED)
-{
-  return false;
 }
 
 bool
