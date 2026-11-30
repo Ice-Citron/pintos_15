@@ -13,7 +13,9 @@
 #include "userprog/gdt.h"
 #include "userprog/pagedir.h"
 #include "userprog/tss.h"
+#ifdef VM
 #include "vm/page.h"
+#endif
 #include <debug.h>
 #include <inttypes.h>
 #include <round.h>
@@ -236,18 +238,22 @@ process_init (struct thread *t, struct child_record *record)
 {
   /* Create process struct to store process meta-data. */
   struct process *process = malloc (sizeof *process);
-  bool has_fd_table = process != NULL
-                      && hash_init (&process->fd_table, fd_entry_hash,
-                                    fd_entry_less, NULL);
+  bool success = process != NULL
+                 && hash_init (&process->fd_table, fd_entry_hash,
+                               fd_entry_less, NULL);
 
-  if (!has_fd_table || !page_table_init (&process->spt))
+#ifdef VM
+  if (success && !page_table_init (&process->spt))
     {
-      /* This process never gets as far as process_exit (), so free what it
-         has and let go of its record here. */
-      if (has_fd_table)
-        {
-          hash_destroy (&process->fd_table, NULL);
-        }
+      hash_destroy (&process->fd_table, NULL);
+      success = false;
+    }
+#endif
+
+  if (!success)
+    {
+      /* This process never gets as far as process_exit (), so let go of
+         its record here. */
       free (process);
       if (record != NULL)
         {
@@ -474,7 +480,9 @@ process_exit (int exit_code)
                                             struct child_record, elem));
         }
 
+#ifdef VM
       page_table_destroy (&cur->spt);
+#endif
 
       /* Destroy the current process's page directory and switch back
          to the kernel-only page directory. */
