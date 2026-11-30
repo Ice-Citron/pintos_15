@@ -299,9 +299,17 @@ start_process (void *args_)
       if_.gs = if_.fs = if_.es = if_.ds = if_.ss = SEL_UDSEG;
       if_.cs = SEL_UCSEG;
       if_.eflags = FLAG_IF | FLAG_MBS;
-      success = load (args->cmd_line, &if_.eip, &if_.esp)
-                && push_arguments (&if_.esp, args->cmd_line,
-                                   args->cmd_line_size);
+      success = load (args->cmd_line, &if_.eip, &if_.esp);
+      if (success)
+        {
+          success = push_arguments (&if_.esp, args->cmd_line,
+                                    args->cmd_line_size);
+#ifdef VM
+          /* setup_stack () pinned this page for push_arguments (). */
+          page_unpin ((uint8_t *) PHYS_BASE - PGSIZE);
+#endif
+        }
+
     }
 
   /* Tell the parent whether the load worked.  ARGS is on the parent's
@@ -746,7 +754,9 @@ load (const char *file_name, void (**eip) (void), void **esp)
 
 /* load() helpers. */
 
+#ifndef VM
 static bool install_page (void *upage, void *kpage, bool writable);
+#endif
 
 /* Checks whether PHDR describes a valid, loadable segment in
    FILE and returns true if so, false otherwise. */
@@ -869,6 +879,19 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
 static bool
 setup_stack (void **esp) 
 {
+#ifdef VM
+  void *upage = (uint8_t *) PHYS_BASE - PGSIZE;
+
+  /* Loaded now and left pinned, since push_arguments () writes to it from
+     the kernel.  start_process () unpins it. */
+  if (!page_add_zero (upage, true)
+      || !page_load (page_lookup (upage), true))
+    {
+      return false;
+    }
+  *esp = PHYS_BASE;
+  return true;
+#else
   uint8_t *kpage;
   bool success = false;
 
@@ -882,8 +905,10 @@ setup_stack (void **esp)
         palloc_free_page (kpage);
     }
   return success;
+#endif
 }
 
+#ifndef VM
 /* Adds a mapping from user virtual address UPAGE to kernel
    virtual address KPAGE to the page table.
    If WRITABLE is true, the user process may modify the page;
@@ -903,3 +928,4 @@ install_page (void *upage, void *kpage, bool writable)
   return (pagedir_get_page (cur->pagedir, upage) == NULL
           && pagedir_set_page (cur->pagedir, upage, kpage, writable));
 }
+#endif
