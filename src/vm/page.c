@@ -17,6 +17,7 @@ static unsigned page_hash (const struct hash_elem *e, void *aux);
 static bool page_less (const struct hash_elem *a, const struct hash_elem *b,
                        void *aux);
 static void page_discard (struct hash_elem *e, void *aux);
+static void page_free_data (struct page *p);
 static struct page *page_create (void *upage, enum page_kind kind,
                                  bool writable);
 static struct frame *page_map_frame (struct page *p);
@@ -66,6 +67,16 @@ page_discard (struct hash_elem *e, void *aux UNUSED)
   struct page *p = hash_entry (e, struct page, elem);
 
   lock_acquire (&p->lock);
+  page_free_data (p);
+  lock_release (&p->lock);
+  free (p);
+}
+
+/* Frees the frame or swap slot holding P's data without saving it.  The
+   caller holds P's lock. */
+static void
+page_free_data (struct page *p)
+{
   if (p->frame != NULL)
     {
       pagedir_clear_page (p->pagedir, p->upage);
@@ -75,8 +86,6 @@ page_discard (struct hash_elem *e, void *aux UNUSED)
     {
       swap_drop (p->swap_slot);
     }
-  lock_release (&p->lock);
-  free (p);
 }
 
 /* Returns the current process's page containing UADDR, or a null pointer
