@@ -16,6 +16,7 @@
 #ifdef VM
 #include "vm/page.h"
 #include "vm/mmap.h"
+#include "vm/stack.h"
 #endif
 #include <debug.h>
 #include <inttypes.h>
@@ -306,7 +307,7 @@ start_process (void *args_)
                                     args->cmd_line_size);
 #ifdef VM
           /* setup_stack () pinned this page for push_arguments (). */
-          page_unpin ((uint8_t *) PHYS_BASE - PGSIZE);
+          page_unpin (STACK_FIRST_PAGE);
 #endif
         }
 
@@ -880,7 +881,7 @@ static bool
 setup_stack (void **esp) 
 {
 #ifdef VM
-  void *upage = (uint8_t *) PHYS_BASE - PGSIZE;
+  void *upage = STACK_FIRST_PAGE;
 
   /* Loaded now and left pinned, since push_arguments () writes to it from
      the kernel.  start_process () unpins it. */
