@@ -51,7 +51,7 @@ mmap_map (int fd, void *addr)
     {
       return MAP_FAILED;
     }
-  /* Ensure pages mapped do not overlap any existing set of maped pages */
+  /* Ensure pages mapped do not overlap any existing set of mapped pages */
   page_cnt = DIV_ROUND_UP (length, PGSIZE);
   if (!mmap_is_range_unmapped (addr, page_cnt))
     {
