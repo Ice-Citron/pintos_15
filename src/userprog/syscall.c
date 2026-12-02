@@ -132,12 +132,25 @@ static uint32_t
 syscall_exec (const uint32_t *args)
 {
   const char *cmd_line = (const char *) args[0];
+  const char *cmd_line_end;
+  uint32_t pid;
 
   if (!safemem_is_valid_string (cmd_line))
     {
       process_exit (PROC_ERR);
     }
-  return process_execute (cmd_line);
+  
+  /* Pin to ensure CMD_LINE doesn't page fault, because process_execute ()
+     reads it in kernel mode, where page faults are not handled. */
+  cmd_line_end = pin_string (cmd_line);
+  if (cmd_line_end == NULL)
+    {
+      process_exit (PROC_ERR);
+    }
+  pid = process_execute (cmd_line);
+  unpin_range (cmd_line, cmd_line_end);
+
+  return pid;
 }
 
 /* wait (pid): waits for child process PID to exit and returns its exit
@@ -190,12 +203,19 @@ static uint32_t
 syscall_remove (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
+  const char *file_end;
+  bool success;
 
-  if (!safemem_is_valid_string (file))
+  /* Pin to ensure FILE doesn't page fault, because filesys_remove () reads
+    FILE while holding the file system lock. */
+  file_end = pin_string (file);
+  if (file_end == NULL)
     {
       process_exit (PROC_ERR);
     }
-  return filesys_remove (file);
+  success = filesys_remove (file);
+  unpin_range (file, file_end);
+  return success;
 }
 
 /* open (file): opens the file called FILE.  Returns its new file
