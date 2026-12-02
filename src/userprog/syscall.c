@@ -98,6 +98,10 @@ syscall_handler (struct intr_frame *f)
   const struct syscall *call;
   int i;
 
+  /* page_pin () needs the user esp to tell a stack access from a bad one,
+    and kernel page faults do not save it */
+  thread_current ()->process->user_esp = f->esp;
+
   /* All four bytes of the syscall number must be user memory, since they
      can straddle a page boundary. */
   if (!safemem_is_valid_buf (f->esp, sizeof syscall_num))
