@@ -34,7 +34,7 @@ struct page
     size_t swap_slot;             /* PAGE_SWAP only. */
     struct frame *frame;          /* Frame holding it, or NULL. */
     struct lock lock;             /* Held while loading, saving, removing. */
-    struct hash_elem elem;        /* In the owner's supp_page_table. */
+    struct hash_elem elem;        /* In the owner's SUPP_PAGE_TABLE. */
     struct list_elem frame_elem;  /* In frame->pages. */
   };
 
