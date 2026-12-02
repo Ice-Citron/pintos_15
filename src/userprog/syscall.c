@@ -155,6 +155,8 @@ static uint32_t
 syscall_create (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
+  const char *file_end;
+  bool success;
   unsigned initial_size = (unsigned) args[1];
 
   if (!safemem_is_valid_string (file))
@@ -169,7 +171,17 @@ syscall_create (const uint32_t *args)
     {
       return false;
     }
-  return filesys_create (file, initial_size);
+
+  /* Pin to ensure FILE doesn't page fault, because filesys_create () reads
+     FILE while holding the file system lock. */
+  file_end = pin_string (file);
+  if (file_end == NULL)
+    {
+      process_exit (PROC_ERR);
+    }
+  success = filesys_create (file, initial_size);
+  unpin_range (file, file_end);
+  return success;
 }
 
 /* remove (file): deletes the file called FILE.  Returns true if
@@ -192,6 +204,7 @@ static uint32_t
 syscall_open (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
+  const char *file_end;
   struct file *opened_file;
   int fd;
 
@@ -199,7 +212,17 @@ syscall_open (const uint32_t *args)
     {
       process_exit (PROC_ERR);
     }
+  
+  /* Pin to ensure FILE doesn't page fault, because filesys_open () reads
+     FILE while holding the file system lock. */
+  file_end = pin_string (file);
+  if (file_end == NULL)
+    {
+      process_exit (PROC_ERR);
+    }
   opened_file = filesys_open (file);
+  unpin_range (file, file_end);
+  
   if (opened_file == NULL)
     {
       return FD_ERR;
