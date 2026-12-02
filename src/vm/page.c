@@ -316,7 +316,8 @@ page_for_access (const void *uaddr, bool write, const void *esp)
       return NULL;
     }
   p = page_lookup (uaddr);
-  if (p == NULL && stack_is_access (uaddr, esp)
+  if (p == NULL 
+      && stack_is_access (uaddr, esp)
       && stack_grow (pg_round_down (uaddr)))
     {
       p = page_lookup (uaddr);

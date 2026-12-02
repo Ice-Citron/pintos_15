@@ -5,6 +5,11 @@
 #include "devices/shutdown.h"
 #include "threads/interrupt.h"
 #include "threads/thread.h"
+#include "threads/vaddr.h"
+#include "userprog/pagedir.h"
+#ifdef VM
+#include "vm/page.h"
+#endif
 #include "filesys/file.h"
 #include "filesys/filesys.h"
 #include <debug.h>
@@ -40,6 +45,11 @@ static uint32_t syscall_write (const uint32_t *args);
 static uint32_t syscall_seek (const uint32_t *args);
 static uint32_t syscall_tell (const uint32_t *args);
 static uint32_t syscall_close (const uint32_t *args);
+static bool pin_page (const void *uaddr, bool write);
+static void unpin_page (const void *uaddr);
+static bool pin_range (const void *start, const void *end, bool write);
+static void unpin_range (const void *start, const void *end);
+static const char *pin_string (const char *str);
 
 /* Every system call, indexed by its number (lib/syscall-nr.h). */
 static const struct syscall syscalls[] =
@@ -319,4 +329,92 @@ syscall_close (const uint32_t *args)
 {
   file_close (process_fd_remove ((int) args[0]));
   return 0;
+}
+
+/* Pins the page holding UADDR, so the kernel can touch it without a page
+   fault.  Pages from load_segment () and setup_stack () requires no pinning
+   because they have no struct page and are never evicted. */
+static bool
+pin_page (const void *uaddr UNUSED, bool write UNUSED)
+{
+#ifdef VM
+  uint32_t *pd = thread_current ()->process->pagedir;
+  if (page_lookup (uaddr) != NULL || pagedir_get_page (pd, uaddr) == NULL)
+    {
+      return page_pin (uaddr, write);
+    }
+#endif
+  return true;
+}
+
+/* Undoes pin_page (UADDR). */
+static void
+unpin_page (const void *uaddr UNUSED)
+{
+#ifdef VM
+  if (page_lookup (uaddr) != NULL)
+    {
+      page_unpin (uaddr);
+    }
+#endif
+}
+
+/* Pins every page from START up to END and returns true.  If a page is
+   invalid, or read-only when WRITE is true, unpins the pages it already
+   pinned and returns false. */
+static bool
+pin_range (const void *start, const void *end, bool write)
+{
+  const uint8_t *page;
+
+  if (start == end)
+    {
+      return true;
+    }
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
+    {
+      if (!pin_page (page, write))
+        {
+          unpin_range (start, page);
+          return false;
+        }
+    }
+  return true;
+}
+
+/* Unpins every page from START up to END, previously pinned by pin_range (). */
+static void
+unpin_range (const void *start, const void *end)
+{
+  const uint8_t *page;
+
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
+    {
+      unpin_page (page);
+    }
+}
+
+/* Pins every page of the string STR.  Returns the address just past its
+   null byte, or a null pointer with nothing pinned if a page is invalid. */
+static const char *
+pin_string (const char *str)
+{
+  const char *s = str;
+
+  if (!pin_page (s, false))
+    {
+      return NULL;
+    }
+  while (*s != '\0')
+    {
+      s++;
+      if (pg_ofs (s) == 0 && !pin_page (s, false))
+        {
+          unpin_range (str, s);
+          return NULL;
+        }
+    }
+  return s + 1;
 }
