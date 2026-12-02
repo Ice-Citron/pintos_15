@@ -86,9 +86,21 @@ safemem_is_valid_addr (const void *addr)
 #endif
 }
 
+/* Returns true if the process may write to the page holding ADDR. ADDR must
+   have already have passed safemem_is_valid_addr () */
 static bool safemem_is_writable_addr (const void *addr)
 {
-  return false;
+  uint32_t *pd = thread_current ()->process->pagedir;
+#ifdef VM
+  /* Pages in the supplemental page table know their own permission,
+     even before they are loaded. */
+  struct page* p = page_lookup (addr);
+  if (p != NULL)
+    {
+      return p->writable;
+    }
+#endif
+  return pagedir_is_writable (pd, addr);
 }
 
 /* Returns true if every page touched by the SIZE bytes starting at ADDR is
@@ -97,7 +109,6 @@ static bool safemem_is_writable_addr (const void *addr)
 static bool
 check_pages (const void *addr, unsigned size, bool writable)
 {
-  uint32_t *pd = thread_current ()->process->pagedir;
   uintptr_t first = (uintptr_t) addr;
   uintptr_t last = first + size - 1;
   uintptr_t page;
@@ -116,7 +127,7 @@ check_pages (const void *addr, unsigned size, bool writable)
   for (page = (uintptr_t) pg_round_down (addr); page <= last; page += PGSIZE)
     {
       if (!safemem_is_valid_addr ((const void *) page)
-          || (writable && !pagedir_is_writable (pd, (const void *) page)))
+          || (writable && !safemem_is_writable_addr ((const void *) page)))
         {
           return false;
         }
