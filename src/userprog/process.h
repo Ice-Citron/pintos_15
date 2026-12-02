@@ -25,7 +25,7 @@ struct process
     struct hash fd_table;         /* Open files, keyed by file descriptor. */
     struct list children;         /* Records of children not waited for. */
     int next_fd;                  /* Next file descriptor to give out. */
-    struct hash spt;              /* Supplemental page table, by upage. */
+    struct hash supp_page_table;  /* Supplemental page table, by upage. */
     struct mmap_table mmaps;      /* Memory mappings and the next mapid. */
     void *user_esp;               /* User esp saved on syscall entry. */
   };

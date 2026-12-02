@@ -34,12 +34,12 @@ struct page
     size_t swap_slot;             /* PAGE_SWAP only. */
     struct frame *frame;          /* Frame holding it, or NULL. */
     struct lock lock;             /* Held while loading, saving, removing. */
-    struct hash_elem elem;        /* In the owner's spt. */
+    struct hash_elem elem;        /* In the owner's SUPP_PAGE_TABLE. */
     struct list_elem frame_elem;  /* In frame->pages. */
   };
 
-bool page_table_init (struct hash *spt);
-void page_table_destroy (struct hash *spt);
+bool page_table_init (struct hash *supp_page_table);
+void page_table_destroy (struct hash *supp_page_table);
 struct page *page_lookup (const void *uaddr);
 bool page_add_file (void *upage, struct file *file, off_t ofs,
                     uint32_t read_bytes, bool writable);

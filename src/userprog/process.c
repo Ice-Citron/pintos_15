@@ -15,6 +15,8 @@
 #include "userprog/tss.h"
 #ifdef VM
 #include "vm/page.h"
+#include "vm/mmap.h"
+#include "vm/stack.h"
 #endif
 #include <debug.h>
 #include <inttypes.h>
@@ -243,7 +245,7 @@ process_init (struct thread *t, struct child_record *record)
                                fd_entry_less, NULL);
 
 #ifdef VM
-  if (success && !page_table_init (&process->spt))
+  if (success && !page_table_init (&process->supp_page_table))
     {
       hash_destroy (&process->fd_table, NULL);
       success = false;
@@ -269,6 +271,9 @@ process_init (struct thread *t, struct child_record *record)
   process->executable = NULL;
   list_init (&process->children);
   process->next_fd = FD_INIT;
+#ifdef VM
+  mmap_table_init (&process->mmaps);
+#endif
 
   /* Link thread to its process. */
   t->process = process;
@@ -295,9 +300,17 @@ start_process (void *args_)
       if_.gs = if_.fs = if_.es = if_.ds = if_.ss = SEL_UDSEG;
       if_.cs = SEL_UCSEG;
       if_.eflags = FLAG_IF | FLAG_MBS;
-      success = load (args->cmd_line, &if_.eip, &if_.esp)
-                && push_arguments (&if_.esp, args->cmd_line,
-                                   args->cmd_line_size);
+      success = load (args->cmd_line, &if_.eip, &if_.esp);
+      if (success)
+        {
+          success = push_arguments (&if_.esp, args->cmd_line,
+                                    args->cmd_line_size);
+#ifdef VM
+          /* setup_stack () pinned this page for push_arguments (). */
+          page_unpin (STACK_FIRST_PAGE);
+#endif
+        }
+
     }
 
   /* Tell the parent whether the load worked.  ARGS is on the parent's
@@ -483,7 +496,7 @@ process_exit (int exit_code)
 #ifdef VM
       /* Mappings first, so their dirty pages reach the file. */
       mmap_unmap_all ();
-      page_table_destroy (&cur->spt);
+      page_table_destroy (&cur->supp_page_table);
 #endif
 
       /* Destroy the current process's page directory and switch back
@@ -742,7 +755,9 @@ load (const char *file_name, void (**eip) (void), void **esp)
 
 /* load() helpers. */
 
+#ifndef VM
 static bool install_page (void *upage, void *kpage, bool writable);
+#endif
 
 /* Checks whether PHDR describes a valid, loadable segment in
    FILE and returns true if so, false otherwise. */
@@ -811,7 +826,9 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
   ASSERT (pg_ofs (upage) == 0);
   ASSERT (ofs % PGSIZE == 0);
 
+#ifndef VM
   file_seek (file, ofs);
+#endif
   while (read_bytes > 0 || zero_bytes > 0) 
     {
       /* Calculate how to fill this page.
@@ -820,6 +837,14 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
       size_t page_read_bytes = read_bytes < PGSIZE ? read_bytes : PGSIZE;
       size_t page_zero_bytes = PGSIZE - page_read_bytes;
         
+#ifdef VM
+      /* Only record the page.  It is read in when it first faults. */
+      if (!page_add_file (upage, file, ofs, page_read_bytes, writable))
+        {
+          return false;
+        }
+      ofs += page_read_bytes;
+#else
       /* Get a new page of memory. */
       uint8_t *kpage = palloc_get_page (PAL_USER);
       if (kpage == NULL)
@@ -840,6 +865,7 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
           return false;
         }
       memset (kpage + page_read_bytes, 0, page_zero_bytes);
+#endif
 
       /* Advance. */
       read_bytes -= page_read_bytes;
@@ -854,6 +880,19 @@ load_segment (struct file *file, off_t ofs, uint8_t *upage,
 static bool
 setup_stack (void **esp) 
 {
+#ifdef VM
+  void *upage = STACK_FIRST_PAGE;
+
+  /* Loaded now and left pinned, since push_arguments () writes to it from
+     the kernel.  start_process () unpins it. */
+  if (!page_add_zero (upage, true)
+      || !page_load (page_lookup (upage), true))
+    {
+      return false;
+    }
+  *esp = PHYS_BASE;
+  return true;
+#else
   uint8_t *kpage;
   bool success = false;
 
@@ -867,8 +906,10 @@ setup_stack (void **esp)
         palloc_free_page (kpage);
     }
   return success;
+#endif
 }
 
+#ifndef VM
 /* Adds a mapping from user virtual address UPAGE to kernel
    virtual address KPAGE to the page table.
    If WRITABLE is true, the user process may modify the page;
@@ -888,3 +929,4 @@ install_page (void *upage, void *kpage, bool writable)
   return (pagedir_get_page (cur->pagedir, upage) == NULL
           && pagedir_set_page (cur->pagedir, upage, kpage, writable));
 }
+#endif
