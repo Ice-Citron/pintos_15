@@ -244,7 +244,7 @@ process_init (struct thread *t, struct child_record *record)
                                fd_entry_less, NULL);
 
 #ifdef VM
-  if (success && !page_table_init (&process->spt))
+  if (success && !page_table_init (&process->supp_page_table))
     {
       hash_destroy (&process->fd_table, NULL);
       success = false;
@@ -487,7 +487,7 @@ process_exit (int exit_code)
 #ifdef VM
       /* Mappings first, so their dirty pages reach the file. */
       mmap_unmap_all ();
-      page_table_destroy (&cur->spt);
+      page_table_destroy (&cur->supp_page_table);
 #endif
 
       /* Destroy the current process's page directory and switch back

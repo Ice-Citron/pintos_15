@@ -43,20 +43,20 @@ page_less (const struct hash_elem *a, const struct hash_elem *b,
          < hash_entry (b, struct page, elem)->upage;
 }
 
-/* Initialises SPT as an empty supplemental page table.  Returns false if
-   there is no memory for it. */
+/* Initialises SUPP_PAGE_TABLE as an empty supplemental page table.  Returns 
+   false if there is no memory for it. */
 bool
-page_table_init (struct hash *spt)
+page_table_init (struct hash *supp_page_table)
 {
-  return hash_init (spt, page_hash, page_less, NULL);
+  return hash_init (supp_page_table, page_hash, page_less, NULL);
 }
 
-/* Frees every page in SPT, with its frame or swap slot, then SPT itself.
-   Nothing is saved, because the process is exiting. */
+/* Frees every page in SUPP_PAGE_TABLE, with its frame or swap slot, then 
+   SUPP_PAGE_TABLE itself. Nothing is saved, because the process is exiting. */
 void
-page_table_destroy (struct hash *spt)
+page_table_destroy (struct hash *supp_page_table)
 {
-  hash_destroy (spt, page_discard);
+  hash_destroy (supp_page_table, page_discard);
 }
 
 /* Frees the page holding E and whatever holds its data.  Taking the page's
@@ -97,7 +97,7 @@ page_lookup (const void *uaddr)
   struct hash_elem *e;
 
   probe.upage = pg_round_down (uaddr);
-  e = hash_find (&thread_current ()->process->spt, &probe.elem);
+  e = hash_find (&thread_current ()->process->supp_page_table, &probe.elem);
   if (e == NULL)
     {
       return NULL;
@@ -112,6 +112,7 @@ static struct page *
 page_create (void *upage, enum page_kind kind, bool writable)
 {
   struct page *p;
+  struct hash_elem *existing_elem;
 
   ASSERT (pg_ofs (upage) == 0);
 
@@ -130,8 +131,11 @@ page_create (void *upage, enum page_kind kind, bool writable)
   p->swap_slot = 0;
   p->frame = NULL;
   lock_init (&p->lock);
-
-  if (hash_insert (&thread_current ()->process->spt, &p->elem) != NULL)
+  
+  /* hash_insert returns the old entry if UPAGE is already mapped. */
+  existing_elem = hash_insert (&thread_current ()->process->supp_page_table, 
+                               &p->elem);
+  if (existing_elem != NULL)
     {
       free (p);
       return NULL;
@@ -402,7 +406,7 @@ page_remove (struct page *p)
       page_unload (p);
     }
   page_free_data (p);
-  hash_delete (&thread_current ()->process->spt, &p->elem);
+  hash_delete (&thread_current ()->process->supp_page_table, &p->elem);
   lock_release (&p->lock);
   free (p);
 }
