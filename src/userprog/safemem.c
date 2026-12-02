@@ -5,6 +5,7 @@
 #include "userprog/process.h"
 #ifdef VM
 #include "vm/page.h"
+#include "vm/stack.h"
 #endif
 
 static bool safemem_is_valid_addr (const void *addr);
@@ -80,7 +81,10 @@ safemem_is_valid_addr (const void *addr)
       return true;
     }
 #ifdef VM
-  return page_lookup (addr) != NULL;
+  /* A stack page that does not exist yet is valid too, since page_pin ()
+     grows the stack. */
+  void *esp = thread_current ()->process->user_esp;
+  return page_lookup (addr) != NULL || stack_is_access (addr, esp);
 #else
   return false;
 #endif
@@ -92,12 +96,18 @@ static bool safemem_is_writable_addr (const void *addr)
 {
   uint32_t *pd = thread_current ()->process->pagedir;
 #ifdef VM
-  /* Pages in the supplemental page table know their own permission,
-     even before they are loaded. */
+  void *esp = thread_current ()->process->user_esp;
   struct page* p = page_lookup (addr);
+
   if (p != NULL)
     {
+      /* Pages in the supplemental page table know their own write permission,
+         even before they are loaded. */
       return p->writable;
+    }
+  if (stack_is_access (addr, esp))
+    {
+      return true;
     }
 #endif
   return pagedir_is_writable (pd, addr);
