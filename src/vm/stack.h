@@ -11,6 +11,6 @@
 #define PUSHA_REACH 32               /* PUSHA faults 32 bytes below esp. */
 
 bool stack_is_access (const void *addr, const void *esp);
-bool stack_grow (void *addr);
+bool stack_grow (void *upage);
 
 #endif /* vm/stack.h */
