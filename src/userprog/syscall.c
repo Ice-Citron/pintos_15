@@ -9,6 +9,7 @@
 #include "userprog/pagedir.h"
 #ifdef VM
 #include "vm/page.h"
+#include "vm/mmap.h"
 #endif
 #include "filesys/file.h"
 #include "filesys/filesys.h"
@@ -45,6 +46,10 @@ static uint32_t syscall_write (const uint32_t *args);
 static uint32_t syscall_seek (const uint32_t *args);
 static uint32_t syscall_tell (const uint32_t *args);
 static uint32_t syscall_close (const uint32_t *args);
+#ifdef VM
+static uint32_t syscall_mmap (const uint32_t *args);
+static uint32_t syscall_munmap (const uint32_t *args);
+#endif
 static bool pin_page (const void *uaddr, bool write);
 static void unpin_page (const void *uaddr);
 static bool pin_range (const void *start, const void *end, bool write);
@@ -67,6 +72,10 @@ static const struct syscall syscalls[] =
     [SYS_SEEK] = {syscall_seek, 2},
     [SYS_TELL] = {syscall_tell, 1},
     [SYS_CLOSE] = {syscall_close, 1},
+#ifdef VM
+    [SYS_MMAP] = {syscall_mmap, 2},
+    [SYS_MUNMAP] = {syscall_munmap, 1},
+#endif
   };
 
 /* Number of entries in SYSCALLS. */
@@ -205,6 +214,11 @@ syscall_remove (const uint32_t *args)
   const char *file = (const char *) args[0];
   const char *file_end;
   bool success;
+
+  if (!safemem_is_valid_string (file))
+    {
+      process_exit (PROC_ERR);
+    }
 
   /* Pin to ensure FILE doesn't page fault, because filesys_remove () reads
     FILE while holding the file system lock. */
@@ -373,6 +387,24 @@ syscall_close (const uint32_t *args)
   file_close (process_fd_remove ((int) args[0]));
   return 0;
 }
+
+#ifdef VM
+/* mmap (fd, addr): maps the file open as FD into memory at ADDR.  Returns
+   the new mapping's id, or MAP_FAILED if the file cannot be mapped. */
+static uint32_t
+syscall_mmap (const uint32_t *args)
+{
+  return mmap_map ((int) args[0], (void *) args[1]);
+}
+
+/* munmap (mapping): removes MAPPING, writing dirty pages back to its file. */
+static uint32_t
+syscall_munmap (const uint32_t *args)
+{
+  mmap_unmap ((mapid_t) args[0]);
+  return 0;
+}
+#endif
 
 /* Pins the page holding UADDR, so the kernel can touch it without a page
    fault.  Pages from load_segment () and setup_stack () requires no pinning
