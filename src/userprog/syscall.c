@@ -297,9 +297,18 @@ syscall_read (const uint32_t *args)
   int fd = (int) args[0];
   void *buffer = (void *) args[1];
   unsigned size = (unsigned) args[2];
+  void *buffer_end = (uint8_t *) buffer + size;
   struct file *file;
+  uint32_t result;
 
   if (!safemem_is_writable_buf (buffer, size))
+    {
+      process_exit (PROC_ERR);
+    }
+
+  /* Pin BUFFER before file_read () takes the file system lock, since
+     loading an evicted page would need that lock too. */
+  if (!pin_range (buffer, buffer_end, true))
     {
       process_exit (PROC_ERR);
     }
@@ -311,15 +320,16 @@ syscall_read (const uint32_t *args)
         {
           bytes[i] = input_getc ();
         }
-      return size;
+      result = size;
     }
-
-  file = process_fd_lookup_file (fd);
-  if (file == NULL)
+  else
     {
-      return FD_ERR;
+      file = process_fd_lookup_file (fd);
+      result = file == NULL ? (uint32_t) FD_ERR
+                            : (uint32_t) file_read (file, buffer, size);
     }
-  return file_read (file, buffer, size);
+  unpin_range (buffer, buffer_end);
+  return result;
 }
 
 /* write (fd, buffer, size): writes SIZE bytes from BUFFER to FD, or to the
@@ -333,25 +343,38 @@ syscall_write (const uint32_t *args)
   int fd = (int) args[0];
   const void *buffer = (const void *) args[1];
   unsigned size = (unsigned) args[2];
+  const void *buffer_end = (const uint8_t *) buffer + size;
   struct file *file;
+  uint32_t result;
 
   if (!safemem_is_valid_buf (buffer, size))
     {
       process_exit (PROC_ERR);
     }
 
-  if (fd == STDOUT_FILENO)
+  /* Pin BUFFER before file_write () takes the file system lock, since
+     loading an evicted page would need that lock too. */
+  if (!pin_range (buffer, buffer_end, false))
     {
-      putbuf (buffer, size);
-      return size;
+      process_exit (PROC_ERR);
     }
 
   file = process_fd_lookup_file (fd);
-  if (file == NULL)
+  if (fd == STDOUT_FILENO)
     {
-      return 0;
+      putbuf (buffer, size);
+      result = size;
     }
-  return file_write (file, buffer, size);
+  else if (file == NULL)
+    {
+      result = 0;
+    }
+  else
+    {
+      result = file_write (file, buffer, size);
+    }
+  unpin_range (buffer, buffer_end);
+  return result;
 }
 
 /* seek (fd, position): makes POSITION, in bytes from the start of the
