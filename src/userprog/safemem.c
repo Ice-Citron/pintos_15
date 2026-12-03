@@ -29,26 +29,6 @@ safemem_is_writable_buf (void *addr, unsigned size)
   return check_pages (addr, size, true);
 }
 
-/* Returns true if STR is a null-terminated string lying entirely in mapped
-   user memory.  A page is only looked up when the string first enters it. */
-bool
-safemem_is_valid_string (const char *str)
-{
-  if (!safemem_is_valid_addr (str))
-    {
-      return false;
-    }
-  while (*str != '\0')
-    {
-      str++;
-      if (pg_ofs (str) == 0 && !safemem_is_valid_addr (str))
-        {
-          return false;
-        }
-    }
-  return true;
-}
-
 /* Pins every page from START up to END and returns true.  If a page is
    invalid, or read only when WRITE is true, unpins the pages it already
    pinned and returns false. */
@@ -209,14 +189,16 @@ check_pages (const void *addr, unsigned size, bool writable)
 }
 
 /* Pins the page holding UADDR so the kernel can touch it without a page
-   fault. Without VM a page never leaves memory so there is nothing to pin */
+   fault. Returns false if the page is invalid, or read only when WRITE is
+   true. Without VM a page never leaves memory so it is only checked */
 static bool
-safemem_pin_page (const void *uaddr UNUSED, bool write UNUSED)
+safemem_pin_page (const void *uaddr, bool write)
 {
 #ifdef VM
   return page_pin (uaddr, write);
 #else
-  return true;
+  return safemem_is_valid_addr (uaddr)
+         && (!write || safemem_is_writable_addr (uaddr));
 #endif
 }
 

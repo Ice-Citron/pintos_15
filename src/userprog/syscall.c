@@ -141,11 +141,6 @@ syscall_exec (const uint32_t *args)
   const char *cmd_line_end;
   uint32_t pid;
 
-  if (!safemem_is_valid_string (cmd_line))
-    {
-      process_exit (PROC_ERR);
-    }
-  
   /* Pin to ensure CMD_LINE doesn't page fault, because process_execute ()
      reads it in kernel mode, where page faults are not handled. */
   cmd_line_end = safemem_pin_string (cmd_line);
@@ -178,19 +173,6 @@ syscall_create (const uint32_t *args)
   bool success;
   unsigned initial_size = (unsigned) args[1];
 
-  if (!safemem_is_valid_string (file))
-    {
-      process_exit (PROC_ERR);
-    }
-
-  /* filesys_create() takes the size as an off_t, which can't hold more
-     than INT32_MAX.  A bigger size would turn negative and panic the
-     kernel. */
-  if (initial_size > INT32_MAX)
-    {
-      return false;
-    }
-
   /* Pin to ensure FILE doesn't page fault, because filesys_create () reads
      FILE while holding the file system lock. */
   file_end = safemem_pin_string (file);
@@ -198,7 +180,11 @@ syscall_create (const uint32_t *args)
     {
       process_exit (PROC_ERR);
     }
-  success = filesys_create (file, initial_size);
+
+  /* filesys_create() takes the size as an off_t, which can't hold more
+     than INT32_MAX.  A bigger size would turn negative and panic the
+     kernel. */
+  success = initial_size <= INT32_MAX && filesys_create (file, initial_size);
   safemem_unpin_range (file, file_end);
   return success;
 }
@@ -211,11 +197,6 @@ syscall_remove (const uint32_t *args)
   const char *file = (const char *) args[0];
   const char *file_end;
   bool success;
-
-  if (!safemem_is_valid_string (file))
-    {
-      process_exit (PROC_ERR);
-    }
 
   /* Pin to ensure FILE doesn't page fault, because filesys_remove () reads
     FILE while holding the file system lock. */
@@ -239,11 +220,6 @@ syscall_open (const uint32_t *args)
   struct file *opened_file;
   int fd;
 
-  if (!safemem_is_valid_string (file))
-    {
-      process_exit (PROC_ERR);
-    }
-  
   /* Pin to ensure FILE doesn't page fault, because filesys_open () reads
      FILE while holding the file system lock. */
   file_end = safemem_pin_string (file);
@@ -253,7 +229,7 @@ syscall_open (const uint32_t *args)
     }
   opened_file = filesys_open (file);
   safemem_unpin_range (file, file_end);
-  
+
   if (opened_file == NULL)
     {
       return FD_ERR;
