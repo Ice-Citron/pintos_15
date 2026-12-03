@@ -43,7 +43,7 @@ page_less (const struct hash_elem *a, const struct hash_elem *b,
          < hash_entry (b, struct page, elem)->upage;
 }
 
-/* Initialises SUPP_PAGE_TABLE as an empty supplemental page table.  Returns 
+/* Initialises SUPP_PAGE_TABLE as an empty supplemental page table.  Returns
    false if there is no memory for it. */
 bool
 page_table_init (struct hash *supp_page_table)
@@ -51,7 +51,7 @@ page_table_init (struct hash *supp_page_table)
   return hash_init (supp_page_table, page_hash, page_less, NULL);
 }
 
-/* Frees every page in SUPP_PAGE_TABLE, with its frame or swap slot, then 
+/* Frees every page in SUPP_PAGE_TABLE, with its frame or swap slot, then
    SUPP_PAGE_TABLE itself. Nothing is saved, because the process is exiting. */
 void
 page_table_destroy (struct hash *supp_page_table)
@@ -131,9 +131,9 @@ page_create (void *upage, enum page_kind kind, bool writable)
   p->swap_slot = 0;
   p->frame = NULL;
   lock_init (&p->lock);
-  
+
   /* hash_insert returns the old entry if UPAGE is already mapped. */
-  existing_elem = hash_insert (&thread_current ()->process->supp_page_table, 
+  existing_elem = hash_insert (&thread_current ()->process->supp_page_table,
                                &p->elem);
   if (existing_elem != NULL)
     {
@@ -316,7 +316,7 @@ page_for_access (const void *uaddr, bool write, const void *esp)
       return NULL;
     }
   p = page_lookup (uaddr);
-  if (p == NULL 
+  if (p == NULL
       && stack_is_access (uaddr, esp)
       && stack_grow (pg_round_down (uaddr)))
     {

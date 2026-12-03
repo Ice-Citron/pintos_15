@@ -515,8 +515,8 @@ process_exit (int exit_code)
           pagedir_activate (NULL);
           pagedir_destroy (pd);
         }
-      
-        /* Close all open files and free file descriptor table. */
+
+      /* Close all open files and free file descriptor table. */
       hash_destroy (&cur->fd_table, fd_entry_destroy);
 
       /* Let the executable be written to again. */
