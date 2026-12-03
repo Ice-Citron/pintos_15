@@ -6,9 +6,7 @@
 #include "threads/interrupt.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
-#include "userprog/pagedir.h"
 #ifdef VM
-#include "vm/page.h"
 #include "vm/mmap.h"
 #endif
 #include "filesys/file.h"
@@ -50,11 +48,6 @@ static uint32_t syscall_close (const uint32_t *args);
 static uint32_t syscall_mmap (const uint32_t *args);
 static uint32_t syscall_munmap (const uint32_t *args);
 #endif
-static bool pin_page (const void *uaddr, bool write);
-static void unpin_page (const void *uaddr);
-static bool pin_range (const void *start, const void *end, bool write);
-static void unpin_range (const void *start, const void *end);
-static const char *pin_string (const char *str);
 
 /* Every system call, indexed by its number (lib/syscall-nr.h). */
 static const struct syscall syscalls[] =
@@ -155,13 +148,13 @@ syscall_exec (const uint32_t *args)
   
   /* Pin to ensure CMD_LINE doesn't page fault, because process_execute ()
      reads it in kernel mode, where page faults are not handled. */
-  cmd_line_end = pin_string (cmd_line);
+  cmd_line_end = safemem_pin_string (cmd_line);
   if (cmd_line_end == NULL)
     {
       process_exit (PROC_ERR);
     }
   pid = process_execute (cmd_line);
-  unpin_range (cmd_line, cmd_line_end);
+  safemem_unpin_range (cmd_line, cmd_line_end);
 
   return pid;
 }
@@ -200,13 +193,13 @@ syscall_create (const uint32_t *args)
 
   /* Pin to ensure FILE doesn't page fault, because filesys_create () reads
      FILE while holding the file system lock. */
-  file_end = pin_string (file);
+  file_end = safemem_pin_string (file);
   if (file_end == NULL)
     {
       process_exit (PROC_ERR);
     }
   success = filesys_create (file, initial_size);
-  unpin_range (file, file_end);
+  safemem_unpin_range (file, file_end);
   return success;
 }
 
@@ -226,13 +219,13 @@ syscall_remove (const uint32_t *args)
 
   /* Pin to ensure FILE doesn't page fault, because filesys_remove () reads
     FILE while holding the file system lock. */
-  file_end = pin_string (file);
+  file_end = safemem_pin_string (file);
   if (file_end == NULL)
     {
       process_exit (PROC_ERR);
     }
   success = filesys_remove (file);
-  unpin_range (file, file_end);
+  safemem_unpin_range (file, file_end);
   return success;
 }
 
@@ -253,13 +246,13 @@ syscall_open (const uint32_t *args)
   
   /* Pin to ensure FILE doesn't page fault, because filesys_open () reads
      FILE while holding the file system lock. */
-  file_end = pin_string (file);
+  file_end = safemem_pin_string (file);
   if (file_end == NULL)
     {
       process_exit (PROC_ERR);
     }
   opened_file = filesys_open (file);
-  unpin_range (file, file_end);
+  safemem_unpin_range (file, file_end);
   
   if (opened_file == NULL)
     {
@@ -308,7 +301,7 @@ syscall_read (const uint32_t *args)
 
   /* Pin BUFFER before file_read () takes the file system lock, since
      loading an evicted page would need that lock too. */
-  if (!pin_range (buffer, buffer_end, true))
+  if (!safemem_pin_range (buffer, buffer_end, true))
     {
       process_exit (PROC_ERR);
     }
@@ -328,7 +321,7 @@ syscall_read (const uint32_t *args)
       result = file == NULL ? (uint32_t) FD_ERR
                             : (uint32_t) file_read (file, buffer, size);
     }
-  unpin_range (buffer, buffer_end);
+  safemem_unpin_range (buffer, buffer_end);
   return result;
 }
 
@@ -354,7 +347,7 @@ syscall_write (const uint32_t *args)
 
   /* Pin BUFFER before file_write () takes the file system lock, since
      loading an evicted page would need that lock too. */
-  if (!pin_range (buffer, buffer_end, false))
+  if (!safemem_pin_range (buffer, buffer_end, false))
     {
       process_exit (PROC_ERR);
     }
@@ -373,7 +366,7 @@ syscall_write (const uint32_t *args)
     {
       result = file_write (file, buffer, size);
     }
-  unpin_range (buffer, buffer_end);
+  safemem_unpin_range (buffer, buffer_end);
   return result;
 }
 
@@ -432,91 +425,3 @@ syscall_munmap (const uint32_t *args)
   return 0;
 }
 #endif
-
-/* Pins the page holding UADDR, so the kernel can touch it without a page
-   fault.  Pages from load_segment () and setup_stack () requires no pinning
-   because they have no struct page and are never evicted. */
-static bool
-pin_page (const void *uaddr UNUSED, bool write UNUSED)
-{
-#ifdef VM
-  uint32_t *pd = thread_current ()->process->pagedir;
-  if (page_lookup (uaddr) != NULL || pagedir_get_page (pd, uaddr) == NULL)
-    {
-      return page_pin (uaddr, write);
-    }
-#endif
-  return true;
-}
-
-/* Undoes pin_page (UADDR). */
-static void
-unpin_page (const void *uaddr UNUSED)
-{
-#ifdef VM
-  if (page_lookup (uaddr) != NULL)
-    {
-      page_unpin (uaddr);
-    }
-#endif
-}
-
-/* Pins every page from START up to END and returns true.  If a page is
-   invalid, or read-only when WRITE is true, unpins the pages it already
-   pinned and returns false. */
-static bool
-pin_range (const void *start, const void *end, bool write)
-{
-  const uint8_t *page;
-
-  if (start == end)
-    {
-      return true;
-    }
-  for (page = pg_round_down (start); page < (const uint8_t *) end;
-       page += PGSIZE)
-    {
-      if (!pin_page (page, write))
-        {
-          unpin_range (start, page);
-          return false;
-        }
-    }
-  return true;
-}
-
-/* Unpins every page from START up to END, previously pinned by pin_range (). */
-static void
-unpin_range (const void *start, const void *end)
-{
-  const uint8_t *page;
-
-  for (page = pg_round_down (start); page < (const uint8_t *) end;
-       page += PGSIZE)
-    {
-      unpin_page (page);
-    }
-}
-
-/* Pins every page of the string STR.  Returns the address just past its
-   null byte, or a null pointer with nothing pinned if a page is invalid. */
-static const char *
-pin_string (const char *str)
-{
-  const char *s = str;
-
-  if (!pin_page (s, false))
-    {
-      return NULL;
-    }
-  while (*s != '\0')
-    {
-      s++;
-      if (pg_ofs (s) == 0 && !pin_page (s, false))
-        {
-          unpin_range (str, s);
-          return NULL;
-        }
-    }
-  return s + 1;
-}

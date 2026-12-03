@@ -11,6 +11,8 @@
 static bool safemem_is_valid_addr (const void *addr);
 static bool safemem_is_writable_addr (const void *addr);
 static bool check_pages (const void *addr, unsigned size, bool writable);
+static bool safemem_pin_page (const void *uaddr, bool write);
+static void safemem_unpin_page (const void *uaddr);
 
 /* Returns true if all SIZE bytes starting at ADDR are mapped user memory. */
 bool
@@ -45,6 +47,67 @@ safemem_is_valid_string (const char *str)
         }
     }
   return true;
+}
+
+/* Pins every page from START up to END and returns true.  If a page is
+   invalid, or read only when WRITE is true, unpins the pages it already
+   pinned and returns false. */
+bool
+safemem_pin_range (const void *start, const void *end, bool write)
+{
+  const uint8_t *page;
+
+  if (start == end)
+    {
+      return true;
+    }
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
+    {
+      if (!safemem_pin_page (page, write))
+        {
+          safemem_unpin_range (start, page);
+          return false;
+        }
+    }
+  return true;
+}
+
+/* Unpins every page from START up to END, previously pinned by
+   safemem_pin_range (). */
+void
+safemem_unpin_range (const void *start, const void *end)
+{
+  const uint8_t *page;
+
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
+    {
+      safemem_unpin_page (page);
+    }
+}
+
+/* Pins every page of the string STR.  Returns the address just past its
+   null byte, or a null pointer with nothing pinned if a page is invalid. */
+const char *
+safemem_pin_string (const char *str)
+{
+  const char *s = str;
+
+  if (!safemem_pin_page (s, false))
+    {
+      return NULL;
+    }
+  while (*s != '\0')
+    {
+      s++;
+      if (pg_ofs (s) == 0 && !safemem_pin_page (s, false))
+        {
+          safemem_unpin_range (str, s);
+          return NULL;
+        }
+    }
+  return s + 1;
 }
 
 /* Returns argument ARGNUM (counting from 0) of the system call in F.  The
@@ -143,4 +206,25 @@ check_pages (const void *addr, unsigned size, bool writable)
         }
     }
   return true;
+}
+
+/* Pins the page holding UADDR so the kernel can touch it without a page
+   fault. Without VM a page never leaves memory so there is nothing to pin */
+static bool
+safemem_pin_page (const void *uaddr UNUSED, bool write UNUSED)
+{
+#ifdef VM
+  return page_pin (uaddr, write);
+#else
+  return true;
+#endif
+}
+
+/* Undoes safemem_pin_page (UADDR). */
+static void
+safemem_unpin_page (const void *uaddr UNUSED)
+{
+#ifdef VM
+  page_unpin (uaddr);
+#endif
 }
