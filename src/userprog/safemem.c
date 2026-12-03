@@ -13,6 +13,7 @@ static bool safemem_is_writable_addr (const void *addr);
 static bool check_pages (const void *addr, unsigned size, bool writable);
 static bool safemem_pin_page (const void *uaddr, bool write);
 static void safemem_unpin_page (const void *uaddr);
+static uint32_t safemem_read_word (const uint32_t *addr);
 
 /* Returns true if all SIZE bytes starting at ADDR are mapped user memory. */
 bool
@@ -90,6 +91,14 @@ safemem_pin_string (const char *str)
   return s + 1;
 }
 
+/* Returns the number of the system call in F, the word at the user stack
+   pointer. Kills the process if it is not in user memory */
+uint32_t
+safemem_read_syscall_num (struct intr_frame *f)
+{
+  return safemem_read_word (f->esp);
+}
+
 /* Returns argument ARGNUM (counting from 0) of the system call in F.  The
    syscall number is the word at the user stack pointer and the arguments
    are the words above it (PintOS manual, section 4.5.2).  Kills the process
@@ -97,13 +106,7 @@ safemem_pin_string (const char *str)
 uint32_t
 safemem_read_syscall_arg (struct intr_frame *f, unsigned argnum)
 {
-  uint32_t *arg = (uint32_t *) f->esp + 1 + argnum;
-
-  if (!safemem_is_valid_buf (arg, sizeof *arg))
-    {
-      process_exit (PROC_ERR);
-    }
-  return *arg;
+  return safemem_read_word ((uint32_t *) f->esp + 1 + argnum);
 }
 
 /* Returns true if ADDR is a user address in a page that is mapped in the
@@ -186,6 +189,25 @@ check_pages (const void *addr, unsigned size, bool writable)
         }
     }
   return true;
+}
+
+/* Returns the word at user address ADDR, with the page or pages holding it
+   pinned while it is read so the kernel cannot page fault. Kills the process
+   if the word is not in user memory */
+static uint32_t
+safemem_read_word (const uint32_t *addr)
+{
+  const uint8_t *end = (const uint8_t *) addr + sizeof *addr;
+  uint32_t word;
+
+  if (!safemem_is_valid_buf (addr, sizeof *addr)
+      || !safemem_pin_range (addr, end, false))
+    {
+      process_exit (PROC_ERR);
+    }
+  word = *addr;
+  safemem_unpin_range (addr, end);
+  return word;
 }
 
 /* Pins the page holding UADDR so the kernel can touch it without a page

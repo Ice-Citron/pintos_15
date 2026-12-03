@@ -95,13 +95,7 @@ syscall_handler (struct intr_frame *f)
     and kernel page faults do not save it */
   thread_current ()->process->user_esp = f->esp;
 
-  /* All four bytes of the syscall number must be user memory, since they
-     can straddle a page boundary. */
-  if (!safemem_is_valid_buf (f->esp, sizeof syscall_num))
-    {
-      process_exit (PROC_ERR);
-    }
-  syscall_num = *(uint32_t *) f->esp;
+  syscall_num = safemem_read_syscall_num (f);
   if (syscall_num >= SYSCALL_CNT || syscalls[syscall_num].func == NULL)
     {
       process_exit (PROC_ERR);
