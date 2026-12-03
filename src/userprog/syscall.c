@@ -74,6 +74,8 @@ static const struct syscall syscalls[] =
 /* Number of entries in SYSCALLS. */
 #define SYSCALL_CNT (sizeof syscalls / sizeof *syscalls)
 
+/* Registers the handler for int $0x30, which user programs use to make a
+   system call */
 void
 syscall_init (void)
 {

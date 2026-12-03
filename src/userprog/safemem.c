@@ -10,7 +10,8 @@
 
 static bool safemem_is_valid_addr (const void *addr);
 static bool safemem_is_writable_addr (const void *addr);
-static bool check_pages (const void *addr, unsigned size, bool writable);
+static bool safemem_check_pages (const void *addr, unsigned size,
+                                 bool writable);
 static bool safemem_pin_page (const void *uaddr, bool write);
 static void safemem_unpin_page (const void *uaddr);
 static uint32_t safemem_read_word (const uint32_t *addr);
@@ -19,7 +20,7 @@ static uint32_t safemem_read_word (const uint32_t *addr);
 bool
 safemem_is_valid_buf (const void *addr, unsigned size)
 {
-  return check_pages (addr, size, false);
+  return safemem_check_pages (addr, size, false);
 }
 
 /* Returns true if all SIZE bytes starting at ADDR are mapped user memory
@@ -27,7 +28,7 @@ safemem_is_valid_buf (const void *addr, unsigned size)
 bool
 safemem_is_writable_buf (void *addr, unsigned size)
 {
-  return check_pages (addr, size, true);
+  return safemem_check_pages (addr, size, true);
 }
 
 /* Pins every page from START up to END and returns true.  If a page is
@@ -110,7 +111,7 @@ safemem_read_syscall_arg (struct intr_frame *f, unsigned argnum)
 }
 
 /* Returns true if ADDR is a user address in a page that is mapped in the
-   current process page directory. Under VM the page may be in a file or 
+   current process page directory. Under VM the page may be in a file or
    swap, not in a frame. */
 static bool
 safemem_is_valid_addr (const void *addr)
@@ -138,12 +139,13 @@ safemem_is_valid_addr (const void *addr)
 
 /* Returns true if the process may write to the page holding ADDR. ADDR must
    have already have passed safemem_is_valid_addr () */
-static bool safemem_is_writable_addr (const void *addr)
+static bool
+safemem_is_writable_addr (const void *addr)
 {
   uint32_t *pd = thread_current ()->process->pagedir;
 #ifdef VM
   void *esp = thread_current ()->process->user_esp;
-  struct page* p = page_lookup (addr);
+  struct page *p = page_lookup (addr);
 
   if (p != NULL)
     {
@@ -163,7 +165,7 @@ static bool safemem_is_writable_addr (const void *addr)
    mapped user memory and, if WRITABLE, is writable.  Memory is mapped a
    page at a time, so one address per page is checked. */
 static bool
-check_pages (const void *addr, unsigned size, bool writable)
+safemem_check_pages (const void *addr, unsigned size, bool writable)
 {
   uintptr_t first = (uintptr_t) addr;
   uintptr_t last = first + size - 1;
