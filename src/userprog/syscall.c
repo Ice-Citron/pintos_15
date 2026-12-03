@@ -258,86 +258,131 @@ static uint32_t
 syscall_read (const uint32_t *args)
 {
   int fd = (int) args[0];
-  void *buffer = (void *) args[1];
+  uint8_t *buffer = (uint8_t *) args[1];
   unsigned size = (unsigned) args[2];
-  void *buffer_end = (uint8_t *) buffer + size;
-  struct file *file;
-  uint32_t result;
+  struct file *file = NULL;
+  unsigned done = 0;
 
   if (!safemem_is_writable_buf (buffer, size))
     {
       process_exit (PROC_ERR);
     }
-
-  /* Pin BUFFER before file_read () takes the file system lock, since
-     loading an evicted page would need that lock too. */
-  if (!safemem_pin_range (buffer, buffer_end, true))
-    {
-      process_exit (PROC_ERR);
-    }
-
-  if (fd == STDIN_FILENO)
-    {
-      uint8_t *bytes = buffer;
-      for (unsigned i = 0; i < size; i++)
-        {
-          bytes[i] = input_getc ();
-        }
-      result = size;
-    }
-  else
+  if (fd != STDIN_FILENO)
     {
       file = process_fd_lookup_file (fd);
-      result = file == NULL ? (uint32_t) FD_ERR
-                            : (uint32_t) file_read (file, buffer, size);
+      if (file == NULL)
+        {
+          return FD_ERR;
+        }
     }
-  safemem_unpin_range (buffer, buffer_end);
-  return result;
+
+  /* One page at a time so a big buffer never needs more than one pinned
+     frame. The pin stops file_read () page faulting, which panics the
+     kernel */
+  while (done < size)
+    {
+      uint8_t *chunk = buffer + done;
+      unsigned chunk_size = PGSIZE - pg_ofs (chunk);
+      unsigned got;
+
+      if (chunk_size > size - done)
+        {
+          chunk_size = size - done;
+        }
+      if (!safemem_pin_range (chunk, chunk + chunk_size, true))
+        {
+          process_exit (PROC_ERR);
+        }
+      if (fd == STDIN_FILENO)
+        {
+          for (got = 0; got < chunk_size; got++)
+            {
+              chunk[got] = input_getc ();
+            }
+        }
+      else
+        {
+          got = file_read (file, chunk, chunk_size);
+        }
+      safemem_unpin_range (chunk, chunk + chunk_size);
+
+      done += got;
+      if (got < chunk_size)
+        {
+          break;
+        }
+    }
+  return done;
 }
 
 /* write (fd, buffer, size): writes SIZE bytes from BUFFER to FD, or to the
    console if FD is STDOUT_FILENO.  Returns the number of bytes written,
    which may be less than SIZE at the end of a file, since files cannot
-   grow, or 0 if FD is not open.  Kills the caller if BUFFER is not user 
+   grow, or 0 if FD is not open.  Kills the caller if BUFFER is not user
    memory. */
 static uint32_t
 syscall_write (const uint32_t *args)
 {
   int fd = (int) args[0];
-  const void *buffer = (const void *) args[1];
+  const uint8_t *buffer = (const uint8_t *) args[1];
   unsigned size = (unsigned) args[2];
-  const void *buffer_end = (const uint8_t *) buffer + size;
-  struct file *file;
-  uint32_t result;
+  struct file *file = NULL;
+  unsigned done = 0;
 
   if (!safemem_is_valid_buf (buffer, size))
     {
       process_exit (PROC_ERR);
     }
-
-  /* Pin BUFFER before file_write () takes the file system lock, since
-     loading an evicted page would need that lock too. */
-  if (!safemem_pin_range (buffer, buffer_end, false))
+  if (fd != STDOUT_FILENO)
     {
-      process_exit (PROC_ERR);
+      file = process_fd_lookup_file (fd);
+      if (file == NULL)
+        {
+          return 0;
+        }
     }
 
-  file = process_fd_lookup_file (fd);
-  if (fd == STDOUT_FILENO)
+  /* One page at a time so a big buffer never needs more than one pinned
+     frame. The pin stops file_write () page faulting, which panics the
+     kernel */
+  while (done < size)
     {
-      putbuf (buffer, size);
-      result = size;
+      const uint8_t *chunk = buffer + done;
+      unsigned chunk_size = PGSIZE - pg_ofs (chunk);
+      unsigned put;
+
+      /* A console write of up to a page is one putbuf () call so output from
+         other processes cannot land in the middle of it */
+      if (fd == STDOUT_FILENO && size <= PGSIZE)
+        {
+          chunk_size = size;
+        }
+      if (chunk_size > size - done)
+        {
+          chunk_size = size - done;
+        }
+      if (!safemem_pin_range (chunk, chunk + chunk_size, false))
+        {
+          process_exit (PROC_ERR);
+        }
+      if (fd == STDOUT_FILENO)
+        {
+          putbuf ((const char *) chunk, chunk_size);
+          put = chunk_size;
+        }
+      else
+        {
+          put = file_write (file, chunk, chunk_size);
+        }
+      safemem_unpin_range (chunk, chunk + chunk_size);
+
+      done += put;
+      if (put < chunk_size)
+        {
+          break;
+        }
     }
-  else if (file == NULL)
-    {
-      result = 0;
-    }
-  else
-    {
-      result = file_write (file, buffer, size);
-    }
-  safemem_unpin_range (buffer, buffer_end);
-  return result;
+  return done;
 }
 
 /* seek (fd, position): makes POSITION, in bytes from the start of the
