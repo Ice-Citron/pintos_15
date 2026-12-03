@@ -17,11 +17,11 @@ struct mmap
     struct file *file;            /* From file_reopen, closed by munmap */
     void *addr;                   /* User address of the first page */
     size_t page_cnt;              /* Number of pages mapped. */
-    struct list_elem elem;        /* Element in one process' mmap_table's maps 
+    struct list_elem elem;        /* Element in one process' mmap_table's maps
                                      list */
   };
 
-/* All mappings of one process and the next mapid_t to hand out. Only 
+/* All mappings of one process and the next mapid_t to hand out. Only
    vm/mmap.c reads or changes these fields. */
 struct mmap_table
   {

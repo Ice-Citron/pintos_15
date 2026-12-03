@@ -1,16 +1,16 @@
 #include "vm/mmap.h"
-#include "vm/stack.h"
-#include "vm/page.h"
+#include <debug.h>
+#include <round.h>
+#include <stdio.h>
 #include "filesys/file.h"
 #include "filesys/off_t.h"
+#include "threads/malloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
-#include "threads/malloc.h"
-#include "lib/stdio.h"
-#include "lib/round.h"
-#include <debug.h>
+#include "vm/page.h"
+#include "vm/stack.h"
 
-static struct mmap * mmap_find (mapid_t id);
+static struct mmap *mmap_find (mapid_t id);
 static bool mmap_is_range_unmapped (const void *addr, size_t page_cnt);
 static void mmap_remove_pages (struct mmap *file_map, size_t page_cnt);
 static void mmap_destroy (struct mmap *file_map);
@@ -24,6 +24,11 @@ mmap_table_init (struct mmap_table *table)
   table->next_id = 0;
 }
 
+/* Maps the file open as FD at ADDR, a page for each PGSIZE bytes of it. The
+   pages are only loaded when first used. Returns the mapping's id, or
+   MAP_FAILED if FD is not an open file, the file is empty, ADDR is null or not
+   page aligned, or the pages would overlap a page the process already has or
+   reach the stack. A failure leaves nothing behind */
 mapid_t
 mmap_map (int fd, void *addr)
 {
@@ -44,9 +49,9 @@ mmap_map (int fd, void *addr)
     {
       return MAP_FAILED;
     }
-  /* Console input and output are not mappable; also return -1 if ADDR is not 
+  /* Console input and output are not mappable; also return -1 if ADDR is not
      page-aligned or if ADDR is 0 */
-  if (fd == STDIN_FILENO || fd == STDOUT_FILENO || pg_ofs (addr) != 0 
+  if (fd == STDIN_FILENO || fd == STDOUT_FILENO || pg_ofs (addr) != 0
       || addr == NULL)
     {
       return MAP_FAILED;
@@ -65,8 +70,8 @@ mmap_map (int fd, void *addr)
     }
 
   /* Reopen the file so FILE_MAP has its own handle. The user may close FD at
-     any time, but this handle (file_map->file) stays open until mmap_destroy ()
-     closes it */
+     any time, but this handle (file_map->file) stays open until
+     mmap_destroy () closes it */
   file_map->file = file_reopen (file);
   if (file_map->file == NULL)
     {
@@ -76,11 +81,11 @@ mmap_map (int fd, void *addr)
   file_map->addr = addr;
   file_map->page_cnt = page_cnt;
 
-  /* Record each page lazily. If LENGTH (file length) is not a multiple of 
+  /* Record each page lazily. If LENGTH (file length) is not a multiple of
      PGSIZE, then some bytes in the final mapped page "stick out" beyond the
      end of the file. Only the first READ_BYTES come from the file, whilst
      page_load zeroes the rest. */
-  for (i = 0; i < page_cnt; i++) 
+  for (i = 0; i < page_cnt; i++)
     {
       off_t ofs = i * PGSIZE;
       uint8_t *upage = (uint8_t *) addr + ofs;
@@ -101,7 +106,7 @@ mmap_map (int fd, void *addr)
 }
 
 /* Removes mapping ID from the current process. Dirty pages are written
-   back to the file before their memory is freed. No lock is needed because 
+   back to the file before their memory is freed. No lock is needed because
    only this process uses its mapping table. */
 void
 mmap_unmap (mapid_t id)
@@ -123,20 +128,23 @@ mmap_unmap_all (void)
 
   while (!list_empty (&curr_mmap_table->maps))
     {
-      struct mmap *file_map = list_entry (list_front (&curr_mmap_table->maps), 
+      struct mmap *file_map = list_entry (list_front (&curr_mmap_table->maps),
                                           struct mmap, elem);
       mmap_destroy (file_map);
     }
 }
 
 /* Writes PAGE's data from KPAGE back to its file. Only READ_BYTES are
-   written, as the zero tail past the end of the file must be dropped. 
+   written, as the zero tail past the end of the file must be dropped.
    Called by page_remove() on munmap or exit, and by page_unload() when
    eviction picks a dirty mmap page. Both must hold PAGE's lock, so that
    no other thread loads or frees PAGE during the write. */
 void
 mmap_write_back (struct page *page, const void *kpage)
 {
+  /* Result not checked. The write only falls short if the file denies
+     writes, like a running executable, or the file system cannot get a
+     bounce buffer, and then there is nowhere to save the data anyway */
   file_write_at (page->file, kpage, page->read_bytes, page->ofs);
 }
 
@@ -147,7 +155,7 @@ mmap_find (mapid_t id)
   struct mmap_table *curr_mmap_table = &thread_current ()->process->mmaps;
   struct list_elem *e;
 
-  for (e = list_begin (&curr_mmap_table->maps); 
+  for (e = list_begin (&curr_mmap_table->maps);
        e != list_end (&curr_mmap_table->maps); e = list_next (e))
     {
       struct mmap *m = list_entry (e, struct mmap, elem);
@@ -160,8 +168,8 @@ mmap_find (mapid_t id)
   return NULL;
 }
 
-/* Returns true if none of PAGE_CNT pages from ADDR is in the supplemental 
-   page table, and they all lie in the unmapped gap below the stack space. 
+/* Returns true if none of PAGE_CNT pages from ADDR is in the supplemental
+   page table, and they all lie in the unmapped gap below the stack space.
    Returns false otherwise. */
 static bool
 mmap_is_range_unmapped (const void *addr, size_t page_cnt)
@@ -176,7 +184,8 @@ mmap_is_range_unmapped (const void *addr, size_t page_cnt)
       return false;
     }
 
-  /* Check supplemental page table that none of the pages are already mapped. */
+  /* Check supplemental page table that none of the pages are already
+     mapped. */
   for (i = 0; i < page_cnt; i++)
     {
       if (page_lookup (range_start + i * PGSIZE) != NULL)
@@ -187,7 +196,7 @@ mmap_is_range_unmapped (const void *addr, size_t page_cnt)
   return true;
 }
 
-/* Removes the first PAGE_CNT pages of FILE_MAP from the supplemental page 
+/* Removes the first PAGE_CNT pages of FILE_MAP from the supplemental page
    table. page_remove() writes a dirty page back through mmap_write_back(). */
 static void
 mmap_remove_pages (struct mmap *file_map, size_t page_cnt)
