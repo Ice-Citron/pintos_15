@@ -7,7 +7,7 @@ page-merge-par page-merge-stk page-merge-mm page-shuffle mmap-read	\
 mmap-close mmap-unmap mmap-overlap mmap-twice mmap-write mmap-exit	\
 mmap-shuffle mmap-bad-fd mmap-clean mmap-inherit mmap-misalign		\
 mmap-null mmap-over-code mmap-over-data mmap-over-stk mmap-remove	\
-mmap-zero)
+mmap-zero mmap-coherent)
 
 tests/vm_PROGS = $(tests/vm_TESTS) $(addprefix tests/vm/,child-linear	\
 child-sort child-qsort child-qsort-mm child-mm-wrt child-inherit)
@@ -44,6 +44,7 @@ tests/vm/mmap-close_SRC = tests/vm/mmap-close.c tests/lib.c tests/main.c
 tests/vm/mmap-unmap_SRC = tests/vm/mmap-unmap.c tests/lib.c tests/main.c
 tests/vm/mmap-overlap_SRC = tests/vm/mmap-overlap.c tests/lib.c tests/main.c
 tests/vm/mmap-twice_SRC = tests/vm/mmap-twice.c tests/lib.c tests/main.c
+tests/vm/mmap-coherent_SRC = tests/vm/mmap-coherent.c tests/lib.c tests/main.c
 tests/vm/mmap-write_SRC = tests/vm/mmap-write.c tests/lib.c tests/main.c
 tests/vm/mmap-exit_SRC = tests/vm/mmap-exit.c tests/lib.c tests/main.c
 tests/vm/mmap-shuffle_SRC = tests/vm/mmap-shuffle.c tests/arc4.c	\
@@ -76,6 +77,7 @@ tests/vm/mmap-close_PUTFILES = tests/vm/sample.txt
 tests/vm/mmap-read_PUTFILES = tests/vm/sample.txt
 tests/vm/mmap-unmap_PUTFILES = tests/vm/sample.txt
 tests/vm/mmap-twice_PUTFILES = tests/vm/sample.txt
+tests/vm/mmap-coherent_PUTFILES = tests/vm/sample.txt
 tests/vm/mmap-overlap_PUTFILES = tests/vm/zeros
 tests/vm/mmap-exit_PUTFILES = tests/vm/child-mm-wrt
 tests/vm/page-parallel_PUTFILES = tests/vm/child-linear
