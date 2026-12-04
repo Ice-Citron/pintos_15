@@ -9,7 +9,7 @@ stack_is_access (const void *addr, const void *esp)
 {
   const uint8_t *a = addr;
 
-  return a >= STACK_BOTTOM 
+  return a >= STACK_BOTTOM
          && a < (uint8_t *) PHYS_BASE
          && a >= (const uint8_t *) esp - PUSHA_REACH;
 }

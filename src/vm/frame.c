@@ -23,12 +23,13 @@ static struct list_elem *clock_hand;
    page lock */
 static struct lock frame_lock;
 
-/* Frames holding a shared read only page keyed by file and offset */
+/* Frames holding a shared page keyed by file and offset. Mapped file pages
+   and read only code are kept apart */
 static struct hash share_table;
 
-static unsigned share_hash (const struct hash_elem *e, void *aux);
-static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
-                        void *aux);
+static unsigned frame_share_hash (const struct hash_elem *e, void *aux);
+static bool frame_share_less (const struct hash_elem *a,
+                              const struct hash_elem *b, void *aux);
 static bool frame_try_lock_owners (struct frame *f);
 static struct frame *frame_choose (bool second_pass);
 static struct frame *frame_evict (struct page *p);
@@ -37,40 +38,45 @@ static struct frame *frame_evict (struct page *p);
 void
 frame_init (void)
 {
-    list_init (&frame_list);
-    clock_hand = NULL;
-    lock_init (&frame_lock);
-    if (!hash_init (&share_table, share_hash, share_less, NULL))
+  list_init (&frame_list);
+  clock_hand = NULL;
+  lock_init (&frame_lock);
+  if (!hash_init (&share_table, frame_share_hash, frame_share_less, NULL))
     {
-        PANIC ("Unable to initialise the frame share table.");
+      PANIC ("Unable to initialise the frame share table.");
     }
 }
 
 /* Hashes the file and page number the frame holding E is shared under. The
    page number is hashed since the low bits of the offset are always zero */
 static unsigned
-share_hash (const struct hash_elem *e, void *aux UNUSED)
+frame_share_hash (const struct hash_elem *e, void *aux UNUSED)
 {
-    const struct frame *f = hash_entry (e, struct frame, share_elem);
+  const struct frame *f = hash_entry (e, struct frame, share_elem);
 
-    return file_hash (f->share_file) ^ hash_int (f->share_ofs / PGSIZE);
+  return file_hash (f->share_file) ^ hash_int (f->share_ofs / PGSIZE);
 }
 
 /* Returns true if the frame holding A is shared under an earlier file than
    the frame holding B or under the same file at an earlier offset. Files
-   are ordered by their inodes. */
+   are ordered by their inodes. Code comes before a mapped page at the same
+   offset */
 static bool
-share_less (const struct hash_elem *a, const struct hash_elem *b,
-            void *aux UNUSED)
+frame_share_less (const struct hash_elem *a, const struct hash_elem *b,
+                  void *aux UNUSED)
 {
-    const struct frame *fa = hash_entry (a, struct frame, share_elem);
-    const struct frame *fb = hash_entry (b, struct frame, share_elem);
+  const struct frame *fa = hash_entry (a, struct frame, share_elem);
+  const struct frame *fb = hash_entry (b, struct frame, share_elem);
 
-    if (!file_compare (fa->share_file, fb->share_file))
+  if (!file_compare (fa->share_file, fb->share_file))
     {
-        return file_less (fa->share_file, fb->share_file);
+      return file_less (fa->share_file, fb->share_file);
     }
-    return fa->share_ofs < fb->share_ofs;
+  if (fa->share_ofs != fb->share_ofs)
+    {
+      return fa->share_ofs < fb->share_ofs;
+    }
+  return fa->share_mmap < fb->share_mmap;
 }
 
 /* Returns a frame for page P pinned and with P as its only owner, evicting a
@@ -79,34 +85,34 @@ share_less (const struct hash_elem *a, const struct hash_elem *b,
 struct frame *
 frame_alloc (struct page *p)
 {
-    void *kpage = palloc_get_page (PAL_USER);
-    struct frame *f;
+  void *kpage = palloc_get_page (PAL_USER);
+  struct frame *f;
 
-    if (kpage == NULL)
+  if (kpage == NULL)
     {
-        return frame_evict (p);
+      return frame_evict (p);
     }
 
-    f = malloc (sizeof *f);
-    if (f == NULL)
+  f = malloc (sizeof *f);
+  if (f == NULL)
     {
-        palloc_free_page (kpage);
-        return NULL;
+      palloc_free_page (kpage);
+      return NULL;
     }
-    f->kpage = kpage;
-    list_init (&f->pages);
-    list_push_back (&f->pages, &p->frame_elem);
-    f->pin_cnt = 1;
-    f->evicting = false;
-    f->share_file = NULL;
-    list_elem_init (&f->elem);
-    hash_elem_init (&f->share_elem);
-    p->frame = f;
+  f->kpage = kpage;
+  list_init (&f->pages);
+  list_push_back (&f->pages, &p->frame_elem);
+  f->pin_cnt = 1;
+  f->evicting = false;
+  f->share_file = NULL;
+  list_elem_init (&f->elem);
+  hash_elem_init (&f->share_elem);
+  p->frame = f;
 
-    lock_acquire (&frame_lock);
-    list_push_back (&frame_list, &f->elem);
-    lock_release (&frame_lock);
-    return f;
+  lock_acquire (&frame_lock);
+  list_push_back (&frame_list, &f->elem);
+  lock_release (&frame_lock);
+  return f;
 }
 
 /* Takes page P out of frame F and frees F if no page is left in it. The
@@ -115,102 +121,107 @@ frame_alloc (struct page *p)
 void
 frame_release (struct frame *f, struct page *p)
 {
-    bool unused;
+  bool unused;
 
-    lock_acquire (&frame_lock);
-    list_remove (&p->frame_elem);
-    p->frame = NULL;
-    unused = list_empty (&f->pages);
-    if (unused)
+  lock_acquire (&frame_lock);
+  list_remove (&p->frame_elem);
+  p->frame = NULL;
+  unused = list_empty (&f->pages);
+  if (unused)
     {
-        if (clock_hand == &f->elem)
+      if (clock_hand == &f->elem)
         {
-            clock_hand = list_next (&f->elem);
-            if (clock_hand == list_end (&frame_list))
+          clock_hand = list_next (&f->elem);
+          if (clock_hand == list_end (&frame_list))
             {
-                clock_hand = NULL;
+              clock_hand = NULL;
             }
         }
-        list_remove (&f->elem);
-        if (f->share_file != NULL)
+      list_remove (&f->elem);
+      if (f->share_file != NULL)
         {
-            hash_delete (&share_table, &f->share_elem);
+          hash_delete (&share_table, &f->share_elem);
         }
     }
-    else if (f->share_file != NULL)
+  else if (f->share_file != NULL)
     {
-        /* P's file may be closed while other pages still map F so key F under
-           the file of one that stays. It has the same inode */
-        f->share_file = list_entry (list_front (&f->pages), struct page,
-                                    frame_elem)->file;
+      /* P's file may be closed while other pages still map F so key F under
+         the file of one that stays. It has the same inode */
+      f->share_file = list_entry (list_front (&f->pages), struct page,
+                                  frame_elem)->file;
     }
-    lock_release (&frame_lock);
+  lock_release (&frame_lock);
 
-    if (unused)
+  if (unused)
     {
-        palloc_free_page (f->kpage);
-        free (f);
+      palloc_free_page (f->kpage);
+      free (f);
     }
 }
 
-/* Returns the frame already holding the read only page of FILE at offset OFS,
-   pinned and with P added to its pages or null if there is none. The caller
-   holds P's lock and unpins the frame once P is mapped */
+/* Returns the frame already holding the page of FILE at offset OFS, pinned
+   and with P added to its pages or null if there is none. MMAP is true for a
+   mapped page and false for read only code. The caller holds P's lock and
+   unpins the frame once P is mapped */
 struct frame *
-frame_share_find (struct file *file, off_t ofs, struct page *p)
+frame_share_find (struct file *file, off_t ofs, bool mmap, struct page *p)
 {
-    struct frame probe;
-    struct frame *f = NULL;
-    struct hash_elem *e;
+  struct frame probe;
+  struct frame *f = NULL;
+  struct hash_elem *e;
 
-    probe.share_file = file;
-    probe.share_ofs = ofs;
+  probe.share_file = file;
+  probe.share_ofs = ofs;
+  probe.share_mmap = mmap;
 
-    lock_acquire (&frame_lock);
-    e = hash_find (&share_table, &probe.share_elem);
-    if (e != NULL)
+  lock_acquire (&frame_lock);
+  e = hash_find (&share_table, &probe.share_elem);
+  if (e != NULL)
     {
-        f = hash_entry (e, struct frame, share_elem);
-        list_push_back (&f->pages, &p->frame_elem);
-        f->pin_cnt++;
-        p->frame = f;
+      f = hash_entry (e, struct frame, share_elem);
+      list_push_back (&f->pages, &p->frame_elem);
+      f->pin_cnt++;
+      p->frame = f;
     }
-    lock_release (&frame_lock);
-    return f;
+  lock_release (&frame_lock);
+  return f;
 }
 
-/* Records that F holds the read only page of FILE at offset OFS so that other
-   processes can share it. F stays unshared if another frame was recorded for
-   that page first. The caller holds the lock of F's page */
+/* Records that F holds the page of FILE at offset OFS so that other processes
+   can share it. MMAP is true for a mapped page and false for read only code.
+   F stays unshared if another frame was recorded for that page first. The
+   caller holds the lock of F's page */
 void
-frame_share_register (struct frame *f, struct file *file, off_t ofs)
+frame_share_register (struct frame *f, struct file *file, off_t ofs,
+                      bool mmap)
 {
-    lock_acquire (&frame_lock);
-    f->share_file = file;
-    f->share_ofs = ofs;
-    if (hash_insert (&share_table, &f->share_elem) != NULL)
+  lock_acquire (&frame_lock);
+  f->share_file = file;
+  f->share_ofs = ofs;
+  f->share_mmap = mmap;
+  if (hash_insert (&share_table, &f->share_elem) != NULL)
     {
-        f->share_file = NULL;
+      f->share_file = NULL;
     }
-    lock_release (&frame_lock);
+  lock_release (&frame_lock);
 }
 
 /* Keeps F from being evicted until it is unpinned */
 void
 frame_pin (struct frame *f)
 {
-    lock_acquire (&frame_lock);
-    f->pin_cnt++;
-    lock_release (&frame_lock);
+  lock_acquire (&frame_lock);
+  f->pin_cnt++;
+  lock_release (&frame_lock);
 }
 
 /* Lets F be evicted again once every pin on it is dropped */
 void
 frame_unpin (struct frame *f)
 {
-    lock_acquire (&frame_lock);
-    f->pin_cnt--;
-    lock_release (&frame_lock);
+  lock_acquire (&frame_lock);
+  f->pin_cnt--;
+  lock_release (&frame_lock);
 }
 
 /* Takes the lock of every page in F without waiting. returns true if it holds
@@ -250,50 +261,50 @@ frame_try_lock_owners (struct frame *f)
 static struct frame *
 frame_choose (bool second_pass)
 {
-    struct list_elem *e = clock_hand != NULL ? clock_hand
-                                             : list_begin (&frame_list);
-    size_t cnt;
+  struct list_elem *e = clock_hand != NULL ? clock_hand
+                                           : list_begin (&frame_list);
+  size_t cnt;
 
-    for (cnt = list_size (&frame_list); cnt > 0; cnt--)
+  for (cnt = list_size (&frame_list); cnt > 0; cnt--)
     {
-        struct frame *f = list_entry (e, struct frame, elem);
-        struct list_elem *o;
-        bool accessed = false;
-        bool dirty = false;
+      struct frame *f = list_entry (e, struct frame, elem);
+      struct list_elem *o;
+      bool accessed = false;
+      bool dirty = false;
 
-        /* Move the hand on, wrapping round to the front of the list */
-        e = list_next (e);
-        if (e == list_end (&frame_list))
+      /* Move the hand on, wrapping round to the front of the list */
+      e = list_next (e);
+      if (e == list_end (&frame_list))
         {
-            e = list_begin (&frame_list);
+          e = list_begin (&frame_list);
         }
-        clock_hand = e;
+      clock_hand = e;
 
-        if (f->pin_cnt > 0 || f->evicting)
+      if (f->pin_cnt > 0 || f->evicting)
         {
-            continue;
+          continue;
         }
-        for (o = list_begin (&f->pages); o != list_end (&f->pages);
-            o = list_next (o))
+      for (o = list_begin (&f->pages); o != list_end (&f->pages);
+           o = list_next (o))
         {
-            struct page *p = list_entry (o, struct page, frame_elem);
+          struct page *p = list_entry (o, struct page, frame_elem);
 
-            if (pagedir_is_accessed (p->pagedir, p->upage))
+          if (pagedir_is_accessed (p->pagedir, p->upage))
             {
-                accessed = true;
-                if (second_pass)
+              accessed = true;
+              if (second_pass)
                 {
-                    pagedir_set_accessed (p->pagedir, p->upage, false);
+                  pagedir_set_accessed (p->pagedir, p->upage, false);
                 }
             }
-            dirty |= pagedir_is_dirty (p->pagedir, p->upage);
+          dirty |= pagedir_is_dirty (p->pagedir, p->upage);
         }
-        if (!accessed && (second_pass || !dirty) && frame_try_lock_owners (f))
+      if (!accessed && (second_pass || !dirty) && frame_try_lock_owners (f))
         {
-            return f;
+          return f;
         }
     }
-    return NULL;
+  return NULL;
 }
 
 /* Evicts the pages of the frame the clock picks and returns it pinned with
@@ -312,17 +323,17 @@ frame_evict (struct page *p)
     {
       f = frame_choose (false);
       if (f == NULL)
-      {
+        {
           f = frame_choose (true);
-      }
+        }
     }
   if (f == NULL)
     {
       PANIC ("Out of frames: every user frame is pinned or busy");
     }
 
-    /* Stop others sharing or picking it. Its pages are all locked so the
-       files in the share table are still open */
+  /* Stop others sharing or picking it. Its pages are all locked so the
+     files in the share table are still open */
   f->evicting = true;
   if (f->share_file != NULL)
     {

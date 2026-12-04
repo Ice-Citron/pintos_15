@@ -10,13 +10,17 @@
 
 static bool safemem_is_valid_addr (const void *addr);
 static bool safemem_is_writable_addr (const void *addr);
-static bool check_pages (const void *addr, unsigned size, bool writable);
+static bool safemem_check_pages (const void *addr, unsigned size,
+                                 bool writable);
+static bool safemem_pin_page (const void *uaddr, bool write);
+static void safemem_unpin_page (const void *uaddr);
+static uint32_t safemem_read_word (const uint32_t *addr);
 
 /* Returns true if all SIZE bytes starting at ADDR are mapped user memory. */
 bool
 safemem_is_valid_buf (const void *addr, unsigned size)
 {
-  return check_pages (addr, size, false);
+  return safemem_check_pages (addr, size, false);
 }
 
 /* Returns true if all SIZE bytes starting at ADDR are mapped user memory
@@ -24,27 +28,76 @@ safemem_is_valid_buf (const void *addr, unsigned size)
 bool
 safemem_is_writable_buf (void *addr, unsigned size)
 {
-  return check_pages (addr, size, true);
+  return safemem_check_pages (addr, size, true);
 }
 
-/* Returns true if STR is a null-terminated string lying entirely in mapped
-   user memory.  A page is only looked up when the string first enters it. */
+/* Pins every page from START up to END and returns true.  If a page is
+   invalid, or read only when WRITE is true, unpins the pages it already
+   pinned and returns false. */
 bool
-safemem_is_valid_string (const char *str)
+safemem_pin_range (const void *start, const void *end, bool write)
 {
-  if (!safemem_is_valid_addr (str))
+  const uint8_t *page;
+
+  if (start == end)
     {
-      return false;
+      return true;
     }
-  while (*str != '\0')
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
     {
-      str++;
-      if (pg_ofs (str) == 0 && !safemem_is_valid_addr (str))
+      if (!safemem_pin_page (page, write))
         {
+          safemem_unpin_range (start, page);
           return false;
         }
     }
   return true;
+}
+
+/* Unpins every page from START up to END, previously pinned by
+   safemem_pin_range (). */
+void
+safemem_unpin_range (const void *start, const void *end)
+{
+  const uint8_t *page;
+
+  for (page = pg_round_down (start); page < (const uint8_t *) end;
+       page += PGSIZE)
+    {
+      safemem_unpin_page (page);
+    }
+}
+
+/* Pins every page of the string STR.  Returns the address just past its
+   null byte, or a null pointer with nothing pinned if a page is invalid. */
+const char *
+safemem_pin_string (const char *str)
+{
+  const char *s = str;
+
+  if (!safemem_pin_page (s, false))
+    {
+      return NULL;
+    }
+  while (*s != '\0')
+    {
+      s++;
+      if (pg_ofs (s) == 0 && !safemem_pin_page (s, false))
+        {
+          safemem_unpin_range (str, s);
+          return NULL;
+        }
+    }
+  return s + 1;
+}
+
+/* Returns the number of the system call in F, the word at the user stack
+   pointer. Kills the process if it is not in user memory */
+uint32_t
+safemem_read_syscall_num (struct intr_frame *f)
+{
+  return safemem_read_word (f->esp);
 }
 
 /* Returns argument ARGNUM (counting from 0) of the system call in F.  The
@@ -54,17 +107,11 @@ safemem_is_valid_string (const char *str)
 uint32_t
 safemem_read_syscall_arg (struct intr_frame *f, unsigned argnum)
 {
-  uint32_t *arg = (uint32_t *) f->esp + 1 + argnum;
-
-  if (!safemem_is_valid_buf (arg, sizeof *arg))
-    {
-      process_exit (PROC_ERR);
-    }
-  return *arg;
+  return safemem_read_word ((uint32_t *) f->esp + 1 + argnum);
 }
 
 /* Returns true if ADDR is a user address in a page that is mapped in the
-   current process page directory. Under VM the page may be in a file or 
+   current process page directory. Under VM the page may be in a file or
    swap, not in a frame. */
 static bool
 safemem_is_valid_addr (const void *addr)
@@ -92,12 +139,13 @@ safemem_is_valid_addr (const void *addr)
 
 /* Returns true if the process may write to the page holding ADDR. ADDR must
    have already have passed safemem_is_valid_addr () */
-static bool safemem_is_writable_addr (const void *addr)
+static bool
+safemem_is_writable_addr (const void *addr)
 {
   uint32_t *pd = thread_current ()->process->pagedir;
 #ifdef VM
   void *esp = thread_current ()->process->user_esp;
-  struct page* p = page_lookup (addr);
+  struct page *p = page_lookup (addr);
 
   if (p != NULL)
     {
@@ -117,7 +165,7 @@ static bool safemem_is_writable_addr (const void *addr)
    mapped user memory and, if WRITABLE, is writable.  Memory is mapped a
    page at a time, so one address per page is checked. */
 static bool
-check_pages (const void *addr, unsigned size, bool writable)
+safemem_check_pages (const void *addr, unsigned size, bool writable)
 {
   uintptr_t first = (uintptr_t) addr;
   uintptr_t last = first + size - 1;
@@ -143,4 +191,46 @@ check_pages (const void *addr, unsigned size, bool writable)
         }
     }
   return true;
+}
+
+/* Returns the word at user address ADDR, with the page or pages holding it
+   pinned while it is read so the kernel cannot page fault. Kills the process
+   if the word is not in user memory */
+static uint32_t
+safemem_read_word (const uint32_t *addr)
+{
+  const uint8_t *end = (const uint8_t *) addr + sizeof *addr;
+  uint32_t word;
+
+  if (!safemem_is_valid_buf (addr, sizeof *addr)
+      || !safemem_pin_range (addr, end, false))
+    {
+      process_exit (PROC_ERR);
+    }
+  word = *addr;
+  safemem_unpin_range (addr, end);
+  return word;
+}
+
+/* Pins the page holding UADDR so the kernel can touch it without a page
+   fault. Returns false if the page is invalid, or read only when WRITE is
+   true. Without VM a page never leaves memory so it is only checked */
+static bool
+safemem_pin_page (const void *uaddr, bool write)
+{
+#ifdef VM
+  return page_pin (uaddr, write);
+#else
+  return safemem_is_valid_addr (uaddr)
+         && (!write || safemem_is_writable_addr (uaddr));
+#endif
+}
+
+/* Undoes safemem_pin_page (UADDR). */
+static void
+safemem_unpin_page (const void *uaddr UNUSED)
+{
+#ifdef VM
+  page_unpin (uaddr);
+#endif
 }
