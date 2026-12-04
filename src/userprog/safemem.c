@@ -7,6 +7,7 @@
 #include "vm/page.h"
 #include "vm/stack.h"
 #endif
+#include <string.h>
 
 static bool safemem_is_valid_addr (const void *addr);
 static bool safemem_is_writable_addr (const void *addr);
@@ -69,27 +70,48 @@ safemem_unpin_range (const void *start, const void *end)
     }
 }
 
-/* Pins every page of the string STR.  Returns the address just past its
-   null byte, or a null pointer with nothing pinned if a page is invalid. */
-const char *
-safemem_pin_string (const char *str)
+/* Copies the string STR into DEST, which has room for SIZE bytes. A string
+   too long for DEST is cut short, and DEST always ends with a null byte. One
+   page of STR is pinned at a time so a huge string cannot pin every frame.
+   Returns false if a page of STR is invalid */
+bool
+safemem_copy_string (char *dest, const char *str, size_t size)
 {
-  const char *s = str;
+  size_t copied = 0;
 
-  if (!safemem_pin_page (s, false))
+  while (copied < size - 1)
     {
-      return NULL;
-    }
-  while (*s != '\0')
-    {
-      s++;
-      if (pg_ofs (s) == 0 && !safemem_pin_page (s, false))
+      const char *src = str + copied;
+      size_t chunk = PGSIZE - pg_ofs (src);
+      const char *null;
+      size_t len;
+
+      if (chunk > size - 1 - copied)
         {
-          safemem_unpin_range (str, s);
-          return NULL;
+          chunk = size - 1 - copied;
+        }
+      if (!safemem_pin_range (src, src + chunk, false))
+        {
+          return false;
+        }
+      /* Not strnlen (), it reads one byte past its limit and that byte can
+         be on the next page */
+      null = memchr (src, '\0', chunk);
+      len = chunk;
+      if (null != NULL)
+        {
+          len = null - src;
+        }
+      memcpy (dest + copied, src, len);
+      safemem_unpin_range (src, src + chunk);
+      copied += len;
+      if (null != NULL)
+        {
+          break;
         }
     }
-  return s + 1;
+  dest[copied] = '\0';
+  return true;
 }
 
 /* Returns the number of the system call in F, the word at the user stack
