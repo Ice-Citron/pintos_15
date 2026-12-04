@@ -9,6 +9,7 @@
 #ifdef VM
 #include "vm/mmap.h"
 #endif
+#include "filesys/directory.h"
 #include "filesys/file.h"
 #include "filesys/filesys.h"
 #include <debug.h>
@@ -18,6 +19,11 @@
 
 /* Most arguments any system call takes. */
 #define SYSCALL_MAX_ARGS 3
+
+/* Room for a file name copied from user memory, with its null byte. It holds
+   one character more than NAME_MAX, so a name that is too long is still too
+   long once cut, and the file system rejects it */
+#define SYSCALL_NAME_SIZE (NAME_MAX + 2)
 
 /* A system call: takes its arguments, already read from the user stack,
    and returns the value the user program finds in eax. */
@@ -165,14 +171,12 @@ static uint32_t
 syscall_create (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
-  const char *file_end;
-  bool success;
+  char name[SYSCALL_NAME_SIZE];
   unsigned initial_size = (unsigned) args[1];
 
-  /* Pin to ensure FILE doesn't page fault, because filesys_create () reads
-     FILE while holding the file system lock. */
-  file_end = safemem_pin_string (file);
-  if (file_end == NULL)
+  /* Copy FILE so filesys_create () cannot page fault while it holds the
+     file system lock */
+  if (!safemem_copy_string (name, file, sizeof name))
     {
       process_exit (PROC_ERR);
     }
@@ -180,9 +184,7 @@ syscall_create (const uint32_t *args)
   /* filesys_create() takes the size as an off_t, which can't hold more
      than INT32_MAX.  A bigger size would turn negative and panic the
      kernel. */
-  success = initial_size <= INT32_MAX && filesys_create (file, initial_size);
-  safemem_unpin_range (file, file_end);
-  return success;
+  return initial_size <= INT32_MAX && filesys_create (name, initial_size);
 }
 
 /* remove (file): deletes the file called FILE.  Returns true if
@@ -191,19 +193,15 @@ static uint32_t
 syscall_remove (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
-  const char *file_end;
-  bool success;
+  char name[SYSCALL_NAME_SIZE];
 
-  /* Pin to ensure FILE doesn't page fault, because filesys_remove () reads
-    FILE while holding the file system lock. */
-  file_end = safemem_pin_string (file);
-  if (file_end == NULL)
+  /* Copy FILE so filesys_remove () cannot page fault while it holds the
+     file system lock */
+  if (!safemem_copy_string (name, file, sizeof name))
     {
       process_exit (PROC_ERR);
     }
-  success = filesys_remove (file);
-  safemem_unpin_range (file, file_end);
-  return success;
+  return filesys_remove (name);
 }
 
 /* open (file): opens the file called FILE.  Returns its new file
@@ -212,20 +210,17 @@ static uint32_t
 syscall_open (const uint32_t *args)
 {
   const char *file = (const char *) args[0];
-  const char *file_end;
+  char name[SYSCALL_NAME_SIZE];
   struct file *opened_file;
   int fd;
 
-  /* Pin to ensure FILE doesn't page fault, because filesys_open () reads
-     FILE while holding the file system lock. */
-  file_end = safemem_pin_string (file);
-  if (file_end == NULL)
+  /* Copy FILE so filesys_open () cannot page fault while it holds the
+     file system lock */
+  if (!safemem_copy_string (name, file, sizeof name))
     {
       process_exit (PROC_ERR);
     }
-  opened_file = filesys_open (file);
-  safemem_unpin_range (file, file_end);
-
+  opened_file = filesys_open (name);
   if (opened_file == NULL)
     {
       return FD_ERR;

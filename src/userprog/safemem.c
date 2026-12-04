@@ -7,6 +7,7 @@
 #include "vm/page.h"
 #include "vm/stack.h"
 #endif
+#include <string.h>
 
 static bool safemem_is_valid_addr (const void *addr);
 static bool safemem_is_writable_addr (const void *addr);
@@ -90,6 +91,50 @@ safemem_pin_string (const char *str)
         }
     }
   return s + 1;
+}
+
+/* Copies the string STR into DEST, which has room for SIZE bytes. A string
+   too long for DEST is cut short, and DEST always ends with a null byte. One
+   page of STR is pinned at a time so a huge string cannot pin every frame.
+   Returns false if a page of STR is invalid */
+bool
+safemem_copy_string (char *dest, const char *str, size_t size)
+{
+  size_t copied = 0;
+
+  while (copied < size - 1)
+    {
+      const char *src = str + copied;
+      size_t chunk = PGSIZE - pg_ofs (src);
+      const char *null;
+      size_t len;
+
+      if (chunk > size - 1 - copied)
+        {
+          chunk = size - 1 - copied;
+        }
+      if (!safemem_pin_range (src, src + chunk, false))
+        {
+          return false;
+        }
+      /* Not strnlen (), it reads one byte past its limit and that byte can
+         be on the next page */
+      null = memchr (src, '\0', chunk);
+      len = chunk;
+      if (null != NULL)
+        {
+          len = null - src;
+        }
+      memcpy (dest + copied, src, len);
+      safemem_unpin_range (src, src + chunk);
+      copied += len;
+      if (null != NULL)
+        {
+          break;
+        }
+    }
+  dest[copied] = '\0';
+  return true;
 }
 
 /* Returns the number of the system call in F, the word at the user stack
