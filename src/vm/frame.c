@@ -26,9 +26,9 @@ static struct lock frame_lock;
 /* Frames holding a shared read only page keyed by file and offset */
 static struct hash share_table;
 
-static unsigned share_hash (const struct hash_elem *e, void *aux);
-static bool share_less (const struct hash_elem *a, const struct hash_elem *b,
-                        void *aux);
+static unsigned frame_share_hash (const struct hash_elem *e, void *aux);
+static bool frame_share_less (const struct hash_elem *a,
+                              const struct hash_elem *b, void *aux);
 static bool frame_try_lock_owners (struct frame *f);
 static struct frame *frame_choose (bool second_pass);
 static struct frame *frame_evict (struct page *p);
@@ -40,7 +40,7 @@ frame_init (void)
   list_init (&frame_list);
   clock_hand = NULL;
   lock_init (&frame_lock);
-  if (!hash_init (&share_table, share_hash, share_less, NULL))
+  if (!hash_init (&share_table, frame_share_hash, frame_share_less, NULL))
     {
       PANIC ("Unable to initialise the frame share table.");
     }
@@ -49,7 +49,7 @@ frame_init (void)
 /* Hashes the file and page number the frame holding E is shared under. The
    page number is hashed since the low bits of the offset are always zero */
 static unsigned
-share_hash (const struct hash_elem *e, void *aux UNUSED)
+frame_share_hash (const struct hash_elem *e, void *aux UNUSED)
 {
   const struct frame *f = hash_entry (e, struct frame, share_elem);
 
@@ -60,8 +60,8 @@ share_hash (const struct hash_elem *e, void *aux UNUSED)
    the frame holding B or under the same file at an earlier offset. Files
    are ordered by their inodes. */
 static bool
-share_less (const struct hash_elem *a, const struct hash_elem *b,
-            void *aux UNUSED)
+frame_share_less (const struct hash_elem *a, const struct hash_elem *b,
+                  void *aux UNUSED)
 {
   const struct frame *fa = hash_entry (a, struct frame, share_elem);
   const struct frame *fb = hash_entry (b, struct frame, share_elem);
