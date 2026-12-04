@@ -4,6 +4,7 @@
 #include "devices/input.h"
 #include "devices/shutdown.h"
 #include "threads/interrupt.h"
+#include "threads/palloc.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
 #ifdef VM
@@ -140,19 +141,24 @@ static uint32_t
 syscall_exec (const uint32_t *args)
 {
   const char *cmd_line = (const char *) args[0];
-  const char *cmd_line_end;
+  char *copy = palloc_get_page (0);
   uint32_t pid;
 
-  /* Pin to ensure CMD_LINE doesn't page fault, because process_execute ()
-     reads it in kernel mode, where page faults are not handled. */
-  cmd_line_end = safemem_pin_string (cmd_line);
-  if (cmd_line_end == NULL)
+  if (copy == NULL)
     {
+      return TID_ERROR;
+    }
+
+  /* Copy CMD_LINE because process_execute () reads all of it in kernel mode,
+     where page faults are not handled. process_execute () cuts a long line
+     at a page too, so cutting the copy there changes nothing */
+  if (!safemem_copy_string (copy, cmd_line, PGSIZE))
+    {
+      palloc_free_page (copy);
       process_exit (PROC_ERR);
     }
-  pid = process_execute (cmd_line);
-  safemem_unpin_range (cmd_line, cmd_line_end);
-
+  pid = process_execute (copy);
+  palloc_free_page (copy);
   return pid;
 }
 

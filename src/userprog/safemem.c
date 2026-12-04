@@ -70,29 +70,6 @@ safemem_unpin_range (const void *start, const void *end)
     }
 }
 
-/* Pins every page of the string STR.  Returns the address just past its
-   null byte, or a null pointer with nothing pinned if a page is invalid. */
-const char *
-safemem_pin_string (const char *str)
-{
-  const char *s = str;
-
-  if (!safemem_pin_page (s, false))
-    {
-      return NULL;
-    }
-  while (*s != '\0')
-    {
-      s++;
-      if (pg_ofs (s) == 0 && !safemem_pin_page (s, false))
-        {
-          safemem_unpin_range (str, s);
-          return NULL;
-        }
-    }
-  return s + 1;
-}
-
 /* Copies the string STR into DEST, which has room for SIZE bytes. A string
    too long for DEST is cut short, and DEST always ends with a null byte. One
    page of STR is pinned at a time so a huge string cannot pin every frame.
