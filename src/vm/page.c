@@ -236,18 +236,19 @@ page_load (struct page *p, bool pin)
 }
 
 /* Maps P to a pinned frame holding its data, reusing another process's
-   frame if P is read-only code.  Returns the frame, or a null pointer on
-   failure.  P's lock must be held. */
+   frame if P is read only code or a mapped file.  Returns the frame, or a
+   null pointer on failure.  P's lock must be held. */
 static struct frame *
 page_map_frame (struct page *p)
 {
-  bool shareable = p->kind == PAGE_FILE && !p->writable;
+  bool mmap = p->kind == PAGE_MMAP;
+  bool shareable = mmap || (p->kind == PAGE_FILE && !p->writable);
   struct frame *f = NULL;
   bool fresh;
 
   if (shareable)
     {
-      f = frame_share_find (p->file, p->ofs, p);
+      f = frame_share_find (p->file, p->ofs, mmap, p);
     }
   fresh = f == NULL;
   if (fresh)
@@ -266,7 +267,7 @@ page_map_frame (struct page *p)
     {
       if (fresh && shareable)
         {
-          frame_share_register (f, p->file, p->ofs);
+          frame_share_register (f, p->file, p->ofs, mmap);
         }
       return f;
     }

@@ -23,7 +23,8 @@ static struct list_elem *clock_hand;
    page lock */
 static struct lock frame_lock;
 
-/* Frames holding a shared read only page keyed by file and offset */
+/* Frames holding a shared page keyed by file and offset. Mapped file pages
+   and read only code are kept apart */
 static struct hash share_table;
 
 static unsigned frame_share_hash (const struct hash_elem *e, void *aux);
@@ -58,7 +59,8 @@ frame_share_hash (const struct hash_elem *e, void *aux UNUSED)
 
 /* Returns true if the frame holding A is shared under an earlier file than
    the frame holding B or under the same file at an earlier offset. Files
-   are ordered by their inodes. */
+   are ordered by their inodes. Code comes before a mapped page at the same
+   offset */
 static bool
 frame_share_less (const struct hash_elem *a, const struct hash_elem *b,
                   void *aux UNUSED)
@@ -70,7 +72,11 @@ frame_share_less (const struct hash_elem *a, const struct hash_elem *b,
     {
       return file_less (fa->share_file, fb->share_file);
     }
-  return fa->share_ofs < fb->share_ofs;
+  if (fa->share_ofs != fb->share_ofs)
+    {
+      return fa->share_ofs < fb->share_ofs;
+    }
+  return fa->share_mmap < fb->share_mmap;
 }
 
 /* Returns a frame for page P pinned and with P as its only owner, evicting a
@@ -153,11 +159,12 @@ frame_release (struct frame *f, struct page *p)
     }
 }
 
-/* Returns the frame already holding the read only page of FILE at offset OFS,
-   pinned and with P added to its pages or null if there is none. The caller
-   holds P's lock and unpins the frame once P is mapped */
+/* Returns the frame already holding the page of FILE at offset OFS, pinned
+   and with P added to its pages or null if there is none. MMAP is true for a
+   mapped page and false for read only code. The caller holds P's lock and
+   unpins the frame once P is mapped */
 struct frame *
-frame_share_find (struct file *file, off_t ofs, struct page *p)
+frame_share_find (struct file *file, off_t ofs, bool mmap, struct page *p)
 {
   struct frame probe;
   struct frame *f = NULL;
@@ -165,6 +172,7 @@ frame_share_find (struct file *file, off_t ofs, struct page *p)
 
   probe.share_file = file;
   probe.share_ofs = ofs;
+  probe.share_mmap = mmap;
 
   lock_acquire (&frame_lock);
   e = hash_find (&share_table, &probe.share_elem);
@@ -179,15 +187,18 @@ frame_share_find (struct file *file, off_t ofs, struct page *p)
   return f;
 }
 
-/* Records that F holds the read only page of FILE at offset OFS so that other
-   processes can share it. F stays unshared if another frame was recorded for
-   that page first. The caller holds the lock of F's page */
+/* Records that F holds the page of FILE at offset OFS so that other processes
+   can share it. MMAP is true for a mapped page and false for read only code.
+   F stays unshared if another frame was recorded for that page first. The
+   caller holds the lock of F's page */
 void
-frame_share_register (struct frame *f, struct file *file, off_t ofs)
+frame_share_register (struct frame *f, struct file *file, off_t ofs,
+                      bool mmap)
 {
   lock_acquire (&frame_lock);
   f->share_file = file;
   f->share_ofs = ofs;
+  f->share_mmap = mmap;
   if (hash_insert (&share_table, &f->share_elem) != NULL)
     {
       f->share_file = NULL;
